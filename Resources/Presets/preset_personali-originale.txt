@@ -1,0 +1,68 @@
+🎸 1. Chitarra Elettrica / Ritmica (Stoner Rock & QOTSA Vibe)
+
+    Scolpitura Frequenziale (EQ):
+        Passa-Alto (HPF): Taglio netto tra 80 Hz e 90 Hz per isolare le frequenze infrasoniche ed evitare conflitti con la fondamentale del basso.
+        Pulizia Anti-Mud (200–250 Hz): Scavo moderato o attenuazione dinamica (2–3.5 dB) per pulire l'accumulo sulle palm-mute senza togliere il peso dello strumento.
+        Boxiness Cut (300–400 Hz): Notch statico sui 400 Hz se il cabinet o la stanza risultano "inscatolati".
+        Morsetto & Growl (600 Hz – 1 kHz): Il cuore del timbro stoner rock. Spinta generosa attorno ai 600 Hz (fino a +3.5 dB) per conferire la spinta "growl" in grado di far tagliare la chitarra nel mix.
+        Presenza / Bite (2–4 kHz): Aggiunta di +1/+2 dB per definire l'attacco della plettrata.
+        Passa-Basso (LPF): Taglio shelving o passa-basso attorno a 8.5–10 kHz per eliminare l'asprezza digitale mantenendo il morso.
+    Dinamica & Saturazione:
+        Compressione: Le chitarre molto distorte sono già compresse dall'azione dei tubi e dei coni. Per chitarre ritmiche o pulite, utilizzare un compressore FET (stile 1176) con ratio 4:1 o 8:1 ed attack medio per preservare i transienti.
+        Saturazione & NAM: Utilizzare profili neurali come Cabinet_4x12_Rock_Stoner.nam o Combo_Valvolare_12in associati alla modalità G-Series Drive (saturazione simmetrica a 3ª armonica) per dare densità ritmica.
+
+🎸 2. Basso Elettrico (Fondamentale Solida & Articolazione)
+
+    Scolpitura Frequenziale (EQ):
+        Passa-Alto (HPF): Taglio a 30 Hz con un leggero picco di risonanza (+1.5 dB attorno ai 35–40 Hz) per dare profondità e spinta alla prima ottava.
+        Gestione della Fondamentale (50–120 Hz): Incastro con la cassa. Se la cassa domina tra 60–80 Hz, si posiziona la fondamentale del basso tra 80–120 Hz per evitare guerre di frequenza.
+        Anti-Mud (250 Hz): Attenuazione dinamica (da -4 a -5 dB) per evitare che il basso mascheri la voce e le chitarre ritmiche.
+        Spazio per il Rullante (400 Hz): Notch leggero per lasciare campo al corpo del rullante.
+        Attacco Plettro / Corde (600 Hz & 2.5–3 kHz): Boost sui 600–700 Hz per la definizione della nota e sui 2.5–3 kHz per lo snap delle corde.
+    Dinamica & Processi Speciali:
+        Compressione VCA / Opto: Ratio 4:1 o 6:1 (es. dbx 160 o LA-2A) con attack relativamente lento (50–75 ms) per conservare la plettrata/dito e release tarato sul tempo del brano.
+        Sub-Tone Duplication: Creazione di una traccia duplicata del basso filtrata con passa-basso e sub-octave per ancorare le infrasoniche, mantenendo pulita la traccia principale.
+        Saturazione NAM: Profilo Behringer_BDI21_Bass_Driver.nam o emulazioni Ampeg SVT abbinate a saturazione E-Series (2ª armonica) per far sentire il basso anche su sistemi d'ascolto piccoli.
+
+🥁 3. Batteria (Punch, Fusti & Room Esplosive)
+
+    Cassa (Kick Drum):
+        HPF: 35 Hz.
+        Bottom (60–80 Hz): Spinta di peso e risonanza.
+        Hollowness (400 Hz): Taglio profondo (-4 / -5 dB) per eliminare il timbro "scatolato" interno al fusto.
+        Battente (3–5 kHz): Boost di +3 dB per la spunta d'attacco nel mix.
+    Rullante (Snare Drum):
+        HPF: 65 Hz per pulire il rientro della cassa.
+        Corpo (120–240 Hz): Peso e fondamenta del fusto.
+        Nasalità (400 Hz): Taglio statico di -4 dB.
+        Growl / Snap (600 Hz - 900 Hz): Morsetto ed enfatizzazione del legno.
+        Headphone / Speaker Mic Trick (Eric Valentine / Joe Barresi): Posizionamento di un piccolo altoparlante o cuffie sul fusto del rullante cablati in controfase/DI per catturare l'abbaio ("honk/bark") sui 600–700 Hz, mixati sotto il microfono principale.
+    Trattamento Stanza (Room Mics) & Separazione:
+        Ambienti Claustrofobici & Compression Slam: Uso di microfoni d'ambiente posti in stanze strette e sorde, processati con compressione/limiting aggressivo (es. PI Limiter, dbx 266XL, FET 1176) per far "esplodere" la stanza e creare la colla del kit.
+        Tracking Separato Piatti/Fusti: Registrazione isolata di fusti e piatti per poter schiacciare e saturare i fusti senza rovinare i piatti.
+
+🎹 4. Synthesizer & Tastiere (Spazio & Separazione)
+
+    Scolpitura Frequenziale (EQ):
+        HPF: 100–120 Hz (a meno che non sia un Synth Bass) per lasciare campo libero a basso e cassa.
+        Gestione Medio-Bassi (250–500 Hz): Pulizia chirurgica per evitare che i pad invadano la regione calda della voce e della chitarra.
+        Presenza (2 kHz & 10 kHz): Apertura delicata della fascia acuta per definire la tessitura.
+    Dinamica & Spazialità:
+        Sidechain Ducking: Keyed sidechain (es. tramite ReaComp o smart:comp 2) guidato dal rullante o dalla voce lead per attenuare leggermente il synth quando gli elementi principali suonano.
+        Apertura Stereo Micro-Delay: Applicazione di un micro-ritardo stereo (3–15 ms) tra i canali L e R per allargare il synth sui lati ed evacuare il centro del mix per voce e rullante.
+
+🎙️ 5. Voce Maschile (Chiarezza, Corpo & Presenza)
+
+    Scolpitura Frequenziale (EQ):
+        HPF: 80–100 Hz per rimuovere il rumble e l'effetto di prossimità del microfono.
+        Fondamentale Maschile (120–250 Hz): Area del corpo vocale. È fondamentale non svuotare eccessivamente i 250 Hz per non indebolire la potenza del cantante su sistemi di riproduzione a banda limitata.
+        Nasalità (300–800 Hz): Taglio mirato se la traccia risulta "inscatolata".
+        Intelligibilità & Presenza (2.5–5 kHz): Il punto chiave della presenza (3.5 kHz Clarity) per portare la voce in primo piano.
+        De-Essing (4–8 kHz): Controllo dedicato delle sibilanti posizionato dopo le fasi di EQ e saturazione.
+        Aria (10–15 kHz): Apertura di banda con filtro shelving per dare brillantezza.
+    Dinamica a Doppio Stadio & Blending:
+        Doppia Compressione Seriale:
+            Primo stadio veloee (FET / 1176) con ratio 4:1 o 8:1 per catturare i picchi di transiente (3–5 dB di gain reduction).
+            Secondo stadio lento/ottico (LA-2A / Focusrite Penta) con ratio 2:1 per livellare l'RMS in modo trasparente (3–6 dB di GR).
+        Hi-Fi / Lo-Fi Blend (Eric Valentine Style): Miscela tra un microfono trasparente principale (es. Telefunken 251 / Opto) e un secondo tracciato saturato/Lo-Fi (es. Salt Shaker 633A o pre valvolare spinto) per dare grinta e presenza costante nel mix.
+

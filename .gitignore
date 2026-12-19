@@ -1,0 +1,11 @@
+JUCE/
+out/
+build/
+*.log
+.vs/
+*.user
+*.suo
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

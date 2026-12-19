@@ -1,0 +1,104 @@
+[
+  {
+    "path": "API 312 Preamp/API 312 HARD.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000,
+    "sha256": "bb49a05d5cdd6b880705f1a81ede241cf3aa427af8ce1effbfbb912ac56a9e9e"
+  },
+  {
+    "path": "API 312 Preamp/API 312 clean.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000,
+    "sha256": "7eb2e183098983292a1c49bb998594ccd8c94deb528e8f2479844e884bece84a"
+  },
+  {
+    "path": "Avalon AD2022 Preamp/Avalon - 22 dB - Chan 1.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "07b99e2c16474e860209f20830a5586c6c06289c3c5098da8ecdceb2bd44d5af"
+  },
+  {
+    "path": "Avalon U5 DI Preamplifier/Avalon U5 DI Preamplifier.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000,
+    "sha256": "700f11ea32093731574dd649226a75fdb79d7402fd2c764545ed78a3de6217a2"
+  },
+  {
+    "path": "Blackstar Series One 100/CH3_ Crunch (AKG).nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "e1cfb95b74ec1106afb291887d4257ee9305a63a1cce12050d68c8ff0f13ce1c"
+  },
+  {
+    "path": "Brunetti Clean/Brunetti Mercury Clean.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "86b74dbf3b75e697f6b64abc445c28974ce53d68a2615d92854daca99538d3b8"
+  },
+  {
+    "path": "Neve 1073 + 1176 Rev F - Sweet Vocalchain/Neve 1073 + 1176 (Rev F) - Sweet Vocalchain.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000,
+    "sha256": "ce720122e158171f353e26f5dde0497a7d479e80dd43b1b0711c3606ee2d276f"
+  },
+  {
+    "path": "Neve 1073/Neve 1073 Line 0.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000,
+    "sha256": "303a9efb6eb50a3326019ca63dafe8aa94d981831316ce293246f22077ef4b37"
+  },
+  {
+    "path": "Studer A807 (Pushed)/Studer A807 L.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "c499b13015e2134b6a105d38e98ff5793679e9660394bcec8d09c1cd1874a981"
+  },
+  {
+    "path": "TECH21 Sansamp Bass Driver/Sansamp Bass Driver (Driven).nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "ab48eb1bdd803c0ef46d8f7c1963e8e9b832bf2543049e8f2654fbe8913f32fb"
+  },
+  {
+    "path": "TECH21 Sansamp Bass Driver/Sansamp Bass Driver (Fat Tube set.).nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000,
+    "sha256": "f45597caa2c302e30ef6670cf4443bccbbb0ef4c55dd0f13f273e368f5ed35aa"
+  },
+  {
+    "path": "TECH21 Sansamp Bass Driver/Sansamp Bass Driver.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "a49dddc8c74f077b476d40ee401b86a11551497d8301a60dab66780d0e271334"
+  },
+  {
+    "path": "Universal Audio 610-B Tube Preamp/610B Gain 0.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "aec974bb9a891022c93f46da98346b3ae200a58450b8a6a07fe18d5351e3d666"
+  },
+  {
+    "path": "Ssl 4000g (Summing)/Ssl 4000g channel 1.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "7eb825e99c34655e3580e86f3b394f8205bf1372665bd90aef496f05eb1ff7a7"
+  },
+  {
+    "path": "Ssl 4000g (Summing)/Ssl 4000g channel 2.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "1a8f0a5db3eb0ab5913565f59f1deb404704ca0cc84dd91fa68cafb79fcfbfe3"
+  },
+  {
+    "path": "Ssl 4000g (Summing)/Ssl 4000g channel 3.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "4b2a583166eea8aa5b291c3bb019f87143b293a131eab800ccdae7f448d449c2"
+  },
+  {
+    "path": "Ssl 4000g (Summing)/Ssl 4000g channel 4.nam",
+    "architecture": "SlimmableContainer",
+    "sampleRate": 48000.0,
+    "sha256": "eb5ebd9d7beb16ca5bc30e8bb06e94fbf41a08bb2e086c790db60664077c1bbc"
+  }
+]

@@ -1,0 +1,7 @@
+{
+  "NAM Core": "0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+  "Eigen": "bc3b39870ecb690a623a3f49149a358b95c5781d",
+  "JUCE fallback": "3fb5cbc0340758596dac39f7c8de47d562b4896e (9.0.4)",
+  "JUCE tested": "9.0.4 (3fb5cbc) local checkout in JUCE/ (gitignored) or FetchContent fallback; VST3 client wrapper carries documented local patches in Source/Host/JuceVst3Compatibility.cpp",
+  "original_sha256": "2a4ddc69372329a3b514dad771e24b1cf7438606e38764d03febc87f436eee87"
+}

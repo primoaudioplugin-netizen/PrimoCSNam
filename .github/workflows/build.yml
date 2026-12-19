@@ -1,0 +1,35 @@
+name: build
+
+on: [push, pull_request]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout JUCE 9.0.4 (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 3fb5cbc0340758596dac39f7c8de47d562b4896e
+          path: JUCE
+
+      - name: Configure
+        run: cmake -S . -B out/release -A x64
+
+      - name: Build
+        run: cmake --build out/release --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir out/release -C Release --output-on-failure
+
+      - name: Pluginval (strictness 5)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval -Force
+          $vst = "out/release/PrimoCSNam_artefacts/Release/VST3/PrimoCSNam.vst3"
+          & ./pluginval/pluginval.exe --validate $vst --strictness-level 5
+          if ($LASTEXITCODE -ne 0) { throw "pluginval failed with exit code $LASTEXITCODE" }

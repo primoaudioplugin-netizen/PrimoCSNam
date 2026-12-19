@@ -1,0 +1,149 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "windows-full",
+      "binaryDir": "${sourceDir}/out/windows-full",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "PRIMO_DEMO_BUILD": "OFF",
+        "PRIMO_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-demo",
+      "binaryDir": "${sourceDir}/out/windows-demo",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "PRIMO_DEMO_BUILD": "ON",
+        "PRIMO_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "macos-full",
+      "binaryDir": "${sourceDir}/out/macos-full",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "PRIMO_DEMO_BUILD": "OFF",
+        "PRIMO_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
+      }
+    },
+    {
+      "name": "macos-demo",
+      "binaryDir": "${sourceDir}/out/macos-demo",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "PRIMO_DEMO_BUILD": "ON",
+        "PRIMO_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
+      }
+    },
+    {
+      "name": "linux-full",
+      "binaryDir": "${sourceDir}/out/linux-full",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "PRIMO_DEMO_BUILD": "OFF",
+        "PRIMO_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-demo",
+      "binaryDir": "${sourceDir}/out/linux-demo",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "PRIMO_DEMO_BUILD": "ON",
+        "PRIMO_BUILD_TESTS": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-full",
+      "configurePreset": "windows-full",
+      "configuration": "Release",
+      "targets": [
+        "PrimoCSNam_VST3",
+        "PrimoCSNam_Standalone"
+      ]
+    },
+    {
+      "name": "windows-demo",
+      "configurePreset": "windows-demo",
+      "configuration": "Release",
+      "targets": [
+        "PrimoCSNam_VST3",
+        "PrimoCSNam_Standalone"
+      ]
+    },
+    {
+      "name": "macos-full",
+      "configurePreset": "macos-full",
+      "configuration": "Release",
+      "targets": [
+        "PrimoCSNam_VST3",
+        "PrimoCSNam_Standalone",
+        "PrimoCSNam_AU"
+      ]
+    },
+    {
+      "name": "macos-demo",
+      "configurePreset": "macos-demo",
+      "configuration": "Release",
+      "targets": [
+        "PrimoCSNam_VST3",
+        "PrimoCSNam_Standalone",
+        "PrimoCSNam_AU"
+      ]
+    },
+    {
+      "name": "linux-full",
+      "configurePreset": "linux-full",
+      "configuration": "Release",
+      "targets": [
+        "PrimoCSNam_VST3",
+        "PrimoCSNam_Standalone"
+      ]
+    },
+    {
+      "name": "linux-demo",
+      "configurePreset": "linux-demo",
+      "configuration": "Release",
+      "targets": [
+        "PrimoCSNam_VST3",
+        "PrimoCSNam_Standalone"
+      ]
+    }
+  ]
+}
