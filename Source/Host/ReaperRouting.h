@@ -1,5 +1,17 @@
 #pragma once
 #include <JuceHeader.h>
+#include <pluginterfaces/base/funknown.h>
+// Mirror of the Cockos IReaperHostApplication ABI
+// (https://github.com/justinfrankel/reaper-sdk/blob/main/sdk/reaper_vst3_interfaces.h).
+// Declared once here so the product code and the routing tests share a single
+// vtable layout instead of relying on two independently declared mirror
+// classes staying slot-compatible across translation units.
+class ReaperApplication : public Steinberg::FUnknown {
+public:
+ virtual void* PLUGIN_API getReaperApi(Steinberg::CStringA)=0;
+ virtual void* PLUGIN_API getReaperParent(Steinberg::uint32)=0;
+ virtual void* PLUGIN_API reaperExtended(Steinberg::uint32,void*,void*)=0;
+};
 // No device driver is opened by the VST3. All physical I/O belongs to the host.
 class ReaperRouting final : public juce::VST3ClientExtensions {
 public:

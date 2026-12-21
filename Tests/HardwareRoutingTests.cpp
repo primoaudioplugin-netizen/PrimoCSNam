@@ -45,14 +45,14 @@ void* resolve(const char* name){
 #undef API
  return nullptr;
 }
-class MockApplication final : public Steinberg::FUnknown {
+class MockApplication final : public ReaperApplication {
 public:
  int references=1;
  Steinberg::tresult PLUGIN_API queryInterface(const Steinberg::TUID id,void** object) override {constexpr Steinberg::TUID expected=INLINE_UID(0x79655E36,0x77EE4267,0xA573FEF7,0x4912C27C);if(std::memcmp(id,expected,16)==0){*object=this;++references;return Steinberg::kResultOk;}*object=nullptr;return Steinberg::kNoInterface;}
  Steinberg::uint32 PLUGIN_API addRef() override{return (Steinberg::uint32)++references;}Steinberg::uint32 PLUGIN_API release() override{return (Steinberg::uint32)--references;}
- virtual void* PLUGIN_API getReaperApi(Steinberg::CStringA key){return resolve(key);}
- virtual void* PLUGIN_API getReaperParent(Steinberg::uint32 key){return key==1?static_cast<void*>(mock.tracks[0].get()):key==3?static_cast<void*>(&mock):nullptr;}
- virtual void* PLUGIN_API reaperExtended(Steinberg::uint32,void*,void*,void*){return nullptr;}
+ void* PLUGIN_API getReaperApi(Steinberg::CStringA key) override {return resolve(key);}
+ void* PLUGIN_API getReaperParent(Steinberg::uint32 key) override {return key==1?static_cast<void*>(mock.tracks[0].get()):key==3?static_cast<void*>(&mock):nullptr;}
+ void* PLUGIN_API reaperExtended(Steinberg::uint32,void*,void*) override {return nullptr;}
 };
 }
 int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;std::cerr<<"DBG entry\n"<<std::flush;try{

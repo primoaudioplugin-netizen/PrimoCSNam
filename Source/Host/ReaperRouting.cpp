@@ -3,12 +3,6 @@
 #include <pluginterfaces/vst/ivsthostapplication.h>
 namespace {
 // ABI declared by Cockos: https://github.com/justinfrankel/reaper-sdk/blob/main/sdk/reaper_vst3_interfaces.h
-class ReaperApplication : public Steinberg::FUnknown {
-public:
- virtual void* PLUGIN_API getReaperApi(Steinberg::CStringA)=0;
- virtual void* PLUGIN_API getReaperParent(Steinberg::uint32)=0;
- virtual void* PLUGIN_API reaperExtended(Steinberg::uint32,void*,void*,void*)=0;
-};
 constexpr Steinberg::TUID reaperIID=INLINE_UID(0x79655E36,0x77EE4267,0xA573FEF7,0x4912C27C);
 }
 struct ReaperRouting::Impl {
