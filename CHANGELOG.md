@@ -22,7 +22,10 @@
   `PRIMO_TONE3000_CLIENT_ID` CMake cache variable (a `t3k_cs_...` secret is
   rejected at configure time), and the `PRIMOCSNAM_TONE3000_CLIENT_ID`
   environment variable still overrides it at runtime. Resolution logic
-  (`primo::tone::resolveClientId`) is unit-tested.
+  (`primo::tone::resolveClientId`) is unit-tested. Device-flow login
+  verified live against the Tone3000 API: device code issued by the
+  embedded public client ID, token exchanged (1 h validity), and the
+  favorited/created/downloaded collections respond 200.
 - Standalone renderer selection is now platform-aware: Direct2D on Windows,
   CoreGraphics on macOS (JUCE 9 exposes no Metal peer engine; CoreGraphics
   is the accelerated path), editor OpenGL context on Linux. CI gains a
