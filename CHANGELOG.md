@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+- REAPER headless verification: Lua-driven project load of the release VST3
+  and `-peaktest` offline render (output peak reported, clean exit).
+- Windows Authenticode signing script (`Installer/sign-windows.ps1`), locally
+  tested with a self-signed certificate (signature + timestamp verified,
+  chain untrusted by design); macOS signing/notarization script
+  (`Installer/notarize-macos.sh`, syntax-checked).
+- GitHub Actions: Linux and macOS build/test/pluginval jobs.
+
 ## [2.0.0] - 2026-12-19
 
 Production editor based on the 1.x faceplate, with the approved section changes only:

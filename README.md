@@ -61,10 +61,20 @@ upgrade and run the `hardware_routing` tests before releasing.
 
 ## Known limits
 
-- REAPER hardware routing is verified against simulated host APIs and the
-  `hardware_routing` suite; a physical round-trip session and a full
-  SSL 360 Link session were not available in the build environment.
-- macOS/Linux presets exist but have not been built/verified here (Windows only).
-- No code signing / notarization is configured.
+- REAPER hosting verified headlessly in this environment (Lua script loads the
+  release VST3; `-peaktest` offline render reports output peak, clean exit).
+  A physical hardware round-trip still requires the user's interface and
+  cabling; a full SSL 360 Link session requires SSL software/hardware.
+  Main-only bus behaviour is covered by the `hardware_routing` suite and the
+  pluginval bus tests.
+- Linux/macOS builds are covered by GitHub Actions jobs (build + tests +
+  pluginval in `.github/workflows/build.yml`); they have not run yet because
+  no remote is configured. WSL is not installed on the development machine,
+  so there is no local Linux build yet.
+- Code signing: the Windows pipeline (`Installer/sign-windows.ps1`) is tested
+  locally with a self-signed certificate (signature + timestamp OK, chain
+  untrusted by design); trusted distribution needs an OV/EV certificate.
+  macOS signing/notarization is scripted (`Installer/notarize-macos.sh`,
+  syntax-checked) and needs a Developer ID.
 - The ReaInsert reference MIDI rows are intentionally not implemented:
   the processor exposes no MIDI-channel parameters.
