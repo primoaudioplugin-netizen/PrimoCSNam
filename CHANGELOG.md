@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-21
+
 - NAM chunk pipeline: the four NAM slots now render through a dataflow
   pipeline over 64-sample chunks — one dedicated worker thread per slot runs
   that slot's stage for chunk _c_ while the audio thread advances chunk

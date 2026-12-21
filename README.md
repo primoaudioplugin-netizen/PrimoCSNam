@@ -1,4 +1,4 @@
-# PrimoCSNam 2.0.0
+# PrimoCSNam 2.0.1
 
 Analog channel-strip plugin (VST3 + Standalone, Windows x64) built with JUCE 9.0.4:
 NAM slots (Input / EQ / Drive / Tape), Filters, EQ + Carver, Dynamics with sidechain,

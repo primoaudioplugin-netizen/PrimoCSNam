@@ -13,8 +13,8 @@ using System.Threading;
 [assembly: AssemblyTitle("PrimoCSNam Setup")]
 [assembly: AssemblyProduct("PrimoCSNam")]
 [assembly: AssemblyCompany("PrimoAudio")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.1.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
 
 class Setup {
  const string Product = "PrimoCSNam";

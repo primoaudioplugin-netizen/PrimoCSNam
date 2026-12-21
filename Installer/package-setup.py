@@ -20,7 +20,7 @@ with ZipFile(payload,"w",compression=ZIP_DEFLATED,compresslevel=4) as z, ZipFile
         if p.is_file():z.write(p,"PrimoCSNam.vst3/"+p.relative_to(bundle).as_posix())
     z.write(standalone,"Standalone/PrimoCSNam.exe")
 (out/"payload.sha256").write_text(digest(payload))
-(out/"edition.txt").write_text("Full 2.0.0 Alpha - Windows x64",encoding="utf-8")
+(out/"edition.txt").write_text("Full 2.0.1 - Windows x64",encoding="utf-8")
 from os import environ
 csc=Path(environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 setup=out/"PrimoCSNam-Full-Setup.exe"

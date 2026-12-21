@@ -42,6 +42,14 @@ jobs:
           Get-Content pluginval.log -ErrorAction SilentlyContinue | Select-Object -Last 5
           if (-not (Select-String -Path pluginval.log -Pattern "SUCCESS" -Quiet)) { Get-Content pluginval.log, pluginval.err -ErrorAction SilentlyContinue | Select-Object -Last 40; throw "pluginval did not report SUCCESS" }
 
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrimoCSNam-Windows-x64
+          path: |
+            out/release/PrimoCSNam_artefacts/Release/VST3
+            out/release/PrimoCSNam_artefacts/Release/Standalone
+
   linux:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -82,6 +90,14 @@ jobs:
           tail -n 5 pluginval.log
           grep -q SUCCESS pluginval.log
 
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrimoCSNam-Linux-x64
+          path: |
+            out/linux/PrimoCSNam_artefacts/Release/VST3
+            out/linux/PrimoCSNam_artefacts/Release/Standalone
+
   macos:
     runs-on: macos-latest
     timeout-minutes: 120
@@ -116,3 +132,12 @@ jobs:
           kill $pid 2>/dev/null; wait $pid 2>/dev/null
           tail -n 5 pluginval.log
           grep -q SUCCESS pluginval.log
+
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrimoCSNam-macOS-universal
+          path: |
+            out/macos/PrimoCSNam_artefacts/Release/VST3
+            out/macos/PrimoCSNam_artefacts/Release/AU
+            out/macos/PrimoCSNam_artefacts/Release/Standalone
