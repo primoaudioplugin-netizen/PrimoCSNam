@@ -84,10 +84,11 @@ upgrade and run the `hardware_routing` tests before releasing.
   no local Linux build yet. The Standalone selects Direct2D (Windows) /
   CoreGraphics (macOS) peer renderers and the editor attaches an OpenGL
   context on Linux; JUCE 9 exposes no Metal peer engine on macOS.
-- Tone3000: the public client ID is embedded by default (see above), so the
-  device-flow login is available without environment setup. A live
-  end-to-end login still needs a real Tone3000 account to verify; the
-  protocol, collections and download paths are covered by simulated tests.
+- Tone3000: the public client ID is embedded by default (see above). The
+  device-flow login has been verified live against the Tone3000 API
+  (device code issued, token exchanged, favorited/created/downloaded
+  collections respond 200); model download paths are covered by simulated
+  tests.
 - Code signing: the Windows pipeline (`Installer/sign-windows.ps1`) is tested
   locally with a self-signed certificate (signature + timestamp OK, chain
   untrusted by design); trusted distribution needs an OV/EV certificate.
