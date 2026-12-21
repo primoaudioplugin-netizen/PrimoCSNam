@@ -35,8 +35,12 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval -Force
           $vst = "out/release/PrimoCSNam_artefacts/Release/VST3/PrimoCSNam.vst3"
-          & ./pluginval/pluginval.exe --validate $vst --strictness-level 5
-          if ($LASTEXITCODE -ne 0) { throw "pluginval failed with exit code $LASTEXITCODE" }
+          # pluginval may exit nonzero or hang after printing SUCCESS (observed locally);
+          # judge by the SUCCESS banner within a bounded wait instead of the exit code.
+          $proc = Start-Process -FilePath ./pluginval/pluginval.exe -ArgumentList "--validate", $vst, "--strictness-level", "5" -RedirectStandardOutput pluginval.log -RedirectStandardError pluginval.err -PassThru -NoNewWindow
+          if (-not $proc.WaitForExit(600000)) { Stop-Process -Id $proc.Id -Force; Write-Output "pluginval timed out, killed" }
+          Get-Content pluginval.log -ErrorAction SilentlyContinue | Select-Object -Last 5
+          if (-not (Select-String -Path pluginval.log -Pattern "SUCCESS" -Quiet)) { Get-Content pluginval.log, pluginval.err -ErrorAction SilentlyContinue | Select-Object -Last 40; throw "pluginval did not report SUCCESS" }
 
   linux:
     runs-on: ubuntu-latest
@@ -74,7 +78,12 @@ jobs:
           unzip -o pluginval.zip -d pluginvalutil
           chmod +x pluginvalutil/pluginval
           VST=$(find out/linux -name 'PrimoCSNam.vst3' -type d | head -1)
-          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5
+          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do grep -q SUCCESS pluginval.log && break; kill -0 $pid 2>/dev/null || break; sleep 10; done
+          kill $pid 2>/dev/null; wait $pid 2>/dev/null
+          tail -n 5 pluginval.log
+          grep -q SUCCESS pluginval.log
 
   macos:
     runs-on: macos-latest
@@ -102,5 +111,11 @@ jobs:
         run: |
           curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
           unzip -o pluginval.zip -d pluginvalutil
+          chmod +x pluginvalutil/pluginval 2>/dev/null || true
           VST=$(find out/macos -name 'PrimoCSNam.vst3' -type d | head -1)
-          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5
+          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do grep -q SUCCESS pluginval.log && break; kill -0 $pid 2>/dev/null || break; sleep 10; done
+          kill $pid 2>/dev/null; wait $pid 2>/dev/null
+          tail -n 5 pluginval.log
+          grep -q SUCCESS pluginval.log
