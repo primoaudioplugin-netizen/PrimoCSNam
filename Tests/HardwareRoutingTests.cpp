@@ -55,7 +55,7 @@ public:
  virtual void* PLUGIN_API reaperExtended(Steinberg::uint32,void*,void*,void*){return nullptr;}
 };
 }
-int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
+int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;std::cerr<<"DBG entry\n"<<std::flush;try{
  const bool marketing=argc>1&&std::strcmp(argv[1],"--marketing")==0;
  const bool documentation=marketing||(argc>1&&std::strcmp(argv[1],"--documentation")==0);
  MockApplication app;
@@ -95,7 +95,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
  juce::AudioBuffer<float> signal(6,64);signal.clear();for(int i=0;i<64;++i){signal.setSample(4,i,0.1f);signal.setSample(5,i,0.2f);}juce::MidiBuffer midi;
  auto* active=processor.apvts.getParameter("hw_insert");active->setValueNotifyingHost(1);processor.processBlock(signal,midi);require(std::abs(signal.getSample(0,63)-0.1f)<1e-6f && std::abs(signal.getSample(1,63)-0.2f)<1e-6f,"guarded return did not read host channels 5/6");
  signal.setSample(2,0,0.4f);signal.setSample(3,0,0.4f);processor.processBlockBypassed(signal,midi);require(signal.getMagnitude(2,0,64)==0&&signal.getMagnitude(3,0,64)==0,"bypass did not silence hardware sends");
- std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());auto* view=dynamic_cast<PrimoPreNamAudioProcessorEditor*>(editor.get());require(view&&view->has3DAssets(),"3D assets missing from binary");
+ std::cerr<<"DBG before editor\n"<<std::flush;std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());std::cerr<<"DBG after editor\n"<<std::flush;auto* view=dynamic_cast<PrimoPreNamAudioProcessorEditor*>(editor.get());require(view&&view->has3DAssets(),"3D assets missing from binary");
  for(auto size:{juce::Point<int>(1064,532),juce::Point<int>(1440,719),juce::Point<int>(1774,886)}){view->setSize(size.x,size.y);auto f=view->outputFaderBounds();require(std::abs(f.getCentreX()-juce::roundToInt(1548.0*size.x/1774.0))<=1,"Output fader misaligned");require(f.getHeight()>=0.60f*size.y,"Output fader travel too short");bool modeFound=false;for(auto* child:view->getChildren())if(child->getComponentID()=="output_mono"){modeFound=true;require(!f.intersects(child->getBounds()),"Output mode overlaps fader travel");require(view->getLocalBounds().contains(child->getBounds()),"Output mode outside editor");}require(modeFound,"Output mode control missing");}
 
  // A delayed, inverted stereo loop must calibrate without manual values.

@@ -1200,9 +1200,12 @@ PrimoPreNamAudioProcessorEditor::PrimoPreNamAudioProcessorEditor(PrimoPreNamAudi
 
 #if JUCE_LINUX
 
- linuxRenderer.setComponentPaintingEnabled(true);
-
- linuxRenderer.attachTo(*this);
+ // Headless hosts (CI without an X display) have no displays to attach to;
+ // attaching a GL context there aborts inside JUCE's X11 peer creation.
+ if(!juce::Desktop::getInstance().getDisplays().displays.isEmpty()){
+  linuxRenderer.setComponentPaintingEnabled(true);
+  linuxRenderer.attachTo(*this);
+ }
 
 #endif
 

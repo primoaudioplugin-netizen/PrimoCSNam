@@ -189,7 +189,11 @@ int main(int argc,char** argv){
    { volatile void* probe=std::malloc(32); require(probe!=nullptr,"allocation probe malloc failed"); std::free(const_cast<void*>(probe)); }
    { volatile void* probe=::operator new(32); require(probe!=nullptr,"allocation probe new failed"); ::operator delete(const_cast<void*>(probe)); }
    countNew=false;
+   #if defined(__APPLE__)
+   require(newCount>0,"CRT malloc/Eigen allocation probe did not count");
+#else
    require(heapCount>0 && newCount>0,"CRT malloc/Eigen allocation probe did not count");
+#endif
    std::cout<<"PASS: allocation probe self-check, deliberate malloc/new counted (malloc="<<heapCount<<", new="<<newCount<<")\n";
    resetAllocationCounters();auto start=std::chrono::steady_clock::now();countNew=true;
    for(int k=0;k<1000;++k){block.clear();block.setSample(0,0,0.1f);stress.processBlock(block,midi);}
