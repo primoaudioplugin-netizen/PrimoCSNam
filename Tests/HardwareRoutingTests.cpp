@@ -55,7 +55,7 @@ public:
  void* PLUGIN_API reaperExtended(Steinberg::uint32,void*,void*) override {return nullptr;}
 };
 }
-int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;std::cerr<<"DBG entry\n"<<std::flush;try{
+int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
  const bool marketing=argc>1&&std::strcmp(argv[1],"--marketing")==0;
  const bool documentation=marketing||(argc>1&&std::strcmp(argv[1],"--documentation")==0);
  MockApplication app;
@@ -68,9 +68,9 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;std::cerr<<"
   layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
   require(!guarded.isBusesLayoutSupported(layout),"REAPER collapsed guarded hardware return to stereo");
   layout.inputBuses.set(1,juce::AudioChannelSet::quadraphonic());
-  require(guarded.isBusesLayoutSupported(layout),"REAPER guarded return layout refused");std::cerr<<"DBG guarded-block\n"<<std::flush;
+  require(guarded.isBusesLayoutSupported(layout),"REAPER guarded return layout refused");
  }
- {std::cerr<<"DBG after-guarded-scope\n"<<std::flush;ReaperRouting bridge;std::cerr<<"DBG bridge-ctor\n"<<std::flush;require(!bridge.getPorts().available,"unknown host shows physical ports");bridge.setIHostApplication(&app);std::cerr<<"DBG bridge-set-host\n"<<std::flush;require(app.references==2,"host interface not retained");auto ports=bridge.getPorts();std::cerr<<"DBG bridge-ports1\n"<<std::flush;require(ports.available&&ports.inputs.size()==8&&ports.outputs[2].contains("Interface output 3"),"real channel name enumeration failed");
+ {ReaperRouting bridge;require(!bridge.getPorts().available,"unknown host shows physical ports");bridge.setIHostApplication(&app);require(app.references==2,"host interface not retained");auto ports=bridge.getPorts();require(ports.available&&ports.inputs.size()==8&&ports.outputs[2].contains("Interface output 3"),"real channel name enumeration failed");
   mock.inputCount=1;mock.outputCount=2;auto smallPorts=bridge.getPorts();require(smallPorts.available&&smallPorts.inputs.size()==1&&smallPorts.outputs.size()==2,"small interface channel enumeration failed");
   mock.inputCount=32;mock.outputCount=64;auto large=bridge.getPorts();require(large.inputs.size()==32&&large.outputs.size()==64,"large interface channel enumeration failed");mock.inputCount=8;mock.outputCount=8;
   ReaperRouting::Selection s;s.sendLeft=2;s.sendRight=6;s.returnLeft=4;s.returnRight=7;juce::String owner;
@@ -81,21 +81,21 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;std::cerr<<"
   require(mock.tracks[0]->hardware[0].tag=="user-owned","unrelated hardware send changed");require(mock.tracks[0]->hardware[1].values["I_SRCCHAN"]==1026&&mock.tracks[0]->hardware[2].values["I_DSTCHAN"]==1030,"nonadjacent physical channel routing failed");
   require(mock.tracks[0]->values["I_NCHAN"]==6 && mock.tracks[1]->normal[0].values["I_DSTCHAN"]==1028 && mock.tracks[2]->normal[0].values["I_DSTCHAN"]==1029,"send/return host channels are not separated");
   require(mock.tracks[1]->values["I_RECINPUT"]==4&&mock.tracks[2]->values["I_RECINPUT"]==7&&mock.tracks[1]->values["B_MAINSEND"]==0&&mock.tracks[1]->values["I_RECMODE"]==2,"return monitoring setup incorrect");
-  require(bridge.apply(s,owner).wasOk()&&mock.tracks.size()==3&&mock.tracks[0]->hardware.size()==3,"reapply duplicated routing");std::cerr<<"DBG bridge-apply-done\n"<<std::flush;s.mono=true;s.sendRight=-1;s.returnRight=-1;require(bridge.apply(s,owner).wasOk(),"mono rejected unavailable right channel");require(mock.tracks[0]->hardware[2].values["B_MUTE"]==1&&mock.tracks[2]->values["I_RECARM"]==0,"mono did not disable right path");
+  require(bridge.apply(s,owner).wasOk()&&mock.tracks.size()==3&&mock.tracks[0]->hardware.size()==3,"reapply duplicated routing");s.mono=true;s.sendRight=-1;s.returnRight=-1;require(bridge.apply(s,owner).wasOk(),"mono rejected unavailable right channel");require(mock.tracks[0]->hardware[2].values["B_MUTE"]==1&&mock.tracks[2]->values["I_RECARM"]==0,"mono did not disable right path");
   mock.fail=true;require(bridge.apply(s,owner).failed()&&mock.undoCount==1,"partial failure did not undo project changes");mock.fail=false;mock.open=false;require(!bridge.getPorts().available,"closed interface still exposed");mock.open=true;
   mock.tracks[0]->guid[0]=1;require(bridge.apply(s,owner).failed(),"copied track adopted another track's return monitors");mock.tracks[0]->guid[0]=0;
  }
- require(app.references==1,"host interface leaked");std::cerr<<"DBG bridge-done\n"<<std::flush;
+ require(app.references==1,"host interface leaked");
  PrimoPreNamAudioProcessor processor;processor.prepareToPlay(48000,64);processor.getRoutingBridgeForTests().setIHostApplication(&app);auto selection=processor.getHardwareSelection();selection.mono=false;selection.sendLeft=2;selection.sendRight=6;selection.returnLeft=4;selection.returnRight=7;
  // Separate parent ownership protects against silently reusing another insert's routes.
  mock.tracks[0]->text.erase("P_EXT:PrimoPreNamOwner");for(auto& t:mock.tracks){t->hardware.clear();t->normal.clear();t->text.erase("P_EXT:PrimoPreNam");}
  auto previousLayout=processor.getBusesLayout();previousLayout.inputBuses.set(1,juce::AudioChannelSet::disabled());previousLayout.outputBuses.set(1,juce::AudioChannelSet::disabled());require(processor.setBusesLayout(previousLayout),"disabled hardware layout refused");auto* enable=processor.apvts.getParameter("hw_insert");enable->setValueNotifyingHost(1);auto conflict=selection;conflict.sendLeft=0;require(processor.applyHardwareSelection(conflict).failed()&&processor.getBus(true,1)->getNumberOfChannels()==0,"failed apply changed previous bus layout");require(enable->getValue()==1,"failed routing did not restore previous insert enable");
- require(processor.applyHardwareSelection(selection).wasOk(),"processor did not apply channels");std::cerr<<"DBG selection-done\n"<<std::flush;require(processor.apvts.getRawParameterValue("hw_insert")->load()==0&&processor.apvts.getRawParameterValue("hw_latency")->load()==0,"route change did not disable insert/invalidate ping");
+ require(processor.applyHardwareSelection(selection).wasOk(),"processor did not apply channels");require(processor.apvts.getRawParameterValue("hw_insert")->load()==0&&processor.apvts.getRawParameterValue("hw_latency")->load()==0,"route change did not disable insert/invalidate ping");
  juce::MemoryBlock state;processor.getStateInformation(state);PrimoPreNamAudioProcessor restored;restored.setStateInformation(state.getData(),(int)state.getSize());require(restored.getHardwareSelection().sendRight==6&&restored.getHardwareSelection().returnLeft==4,"channel choices not persisted");
  juce::AudioBuffer<float> signal(6,64);signal.clear();for(int i=0;i<64;++i){signal.setSample(4,i,0.1f);signal.setSample(5,i,0.2f);}juce::MidiBuffer midi;
  auto* active=processor.apvts.getParameter("hw_insert");active->setValueNotifyingHost(1);processor.processBlock(signal,midi);require(std::abs(signal.getSample(0,63)-0.1f)<1e-6f && std::abs(signal.getSample(1,63)-0.2f)<1e-6f,"guarded return did not read host channels 5/6");
  signal.setSample(2,0,0.4f);signal.setSample(3,0,0.4f);processor.processBlockBypassed(signal,midi);require(signal.getMagnitude(2,0,64)==0&&signal.getMagnitude(3,0,64)==0,"bypass did not silence hardware sends");
- std::cerr<<"DBG before editor\n"<<std::flush;std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());std::cerr<<"DBG after editor\n"<<std::flush;auto* view=dynamic_cast<PrimoPreNamAudioProcessorEditor*>(editor.get());require(view&&view->has3DAssets(),"3D assets missing from binary");
+ std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());auto* view=dynamic_cast<PrimoPreNamAudioProcessorEditor*>(editor.get());require(view&&view->has3DAssets(),"3D assets missing from binary");
  for(auto size:{juce::Point<int>(1064,532),juce::Point<int>(1440,719),juce::Point<int>(1774,886)}){view->setSize(size.x,size.y);auto f=view->outputFaderBounds();require(std::abs(f.getCentreX()-juce::roundToInt(1548.0*size.x/1774.0))<=1,"Output fader misaligned");require(f.getHeight()>=0.60f*size.y,"Output fader travel too short");bool modeFound=false;for(auto* child:view->getChildren())if(child->getComponentID()=="output_mono"){modeFound=true;require(!f.intersects(child->getBounds()),"Output mode overlaps fader travel");require(view->getLocalBounds().contains(child->getBounds()),"Output mode outside editor");}require(modeFound,"Output mode control missing");}
 
  // A delayed, inverted stereo loop must calibrate without manual values.
