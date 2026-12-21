@@ -1,5 +1,9 @@
 #include "TrialPeriod.h"
 #pragma once
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <string>
 #include <string_view>
@@ -62,7 +66,6 @@ public:
  juce::String loadModel(int,const juce::File&); void clearModel(int);
  enum class ModelState { bypass, ready, missing, incompatible, error };
  struct ModelInfo { juce::String path, detail;ModelState state=ModelState::bypass;bool loading=false;juce::String gear; };
- std::function<void(juce::Component&)> openStandaloneIO;
 
  ModelInfo getModelInfo(int) const;
  void loadModelAsync(int,const juce::File&);
@@ -103,6 +106,14 @@ public:
  void serviceControlUpdates() { timerCallback(); }
 
  TunerCapture& getTuner(){return tuner;}
+ // Chunk-pipeline NAM renderer (see processSlice): 4 slot workers run the
+ // NAM stage of each 64-sample chunk while earlier/later chunks are still
+ // being processed by the audio thread. Output is bit-identical to the
+ // sequential renderer; eligibility is re-checked per block and any
+ // transition/preview/hardware-ping state falls back to sequential.
+ void setNamPipelineEnabledForTests(bool enabled){namPipelineOption.store(enabled);}
+ bool namPipelineWorkersAvailableForTests() const noexcept{return namPipelineWorkersStarted.load();}
+ bool lastBlockUsedNamPipelineForTests() const noexcept{return lastBlockUsedNamPipeline.load();}
  using SectionOrder=std::array<int,6>; // 0 pre, 1 filter, 2 EQ, 3 gate/compressor, 4 drive/amp, 5 IR/tape
  static SectionOrder decodeOrder(int);
  static int encodeOrder(SectionOrder);
@@ -134,6 +145,57 @@ private:
   return modelPreview.slot==(int)slot && modelPreview.model && (modelPreview.token!=0 || modelPreview.crossfade)
       ?modelPreview.model.get():models[slot].get();
  }
+ // ---- Chunk-pipeline NAM rendering --------------------------------------
+ // Per-chunk scratch retained between the main-thread substages that bracket
+ // each NAM stage (dry captures, Drive amounts, smoothed EQ values...).
+ using NamDryBlock=std::array<std::array<float,NamWrapper::quantum>,2>;
+ struct NamPipelineChunk {
+  std::array<NamDryBlock,4> dry{};
+  std::array<float,64> driveAmounts{},driveWarms{},driveWetLevels{},driveMatches{};
+  std::array<float,9> eq{};
+  int upstreamLatency=0;
+  bool namRender[4]={};
+  bool msMode[4]={};
+  float msBalance[4]={};
+  bool driveSuspend=false;
+  int driveParallelDelay=0;
+ };
+ static constexpr int namPipelineMaxStages=20;
+ enum class NamStageKind { setup,hardwareBefore,hardwareAfter,hardwareFinal,preGain,nam,blend,filter,eqDsp,dynamics,drivePre,drivePost,irDsp };
+ struct NamStageDef {
+  NamStageKind kind=NamStageKind::setup;
+  int slot=-1;
+  int module=-1;
+  int worker=-1;      // -1: audio (main) thread, 0..3: NAM slot worker
+  int extraDep=-1;    // previous-chunk stage this stage also depends on
+  int section=-1;
+  int latencySamples=0;
+ };
+ struct NamPipelineContext {
+  juce::AudioBuffer<float>* buffer=nullptr;
+  const std::array<NamWrapper*,4>* routeModels=nullptr;
+  int channels=0;
+  int sliceSamples=0;
+ };
+ void startNamPipelineWorkers();
+ void stopNamPipelineWorkers();
+ void namPipelineWorkerLoop(int slot);
+ bool namTaskReady(int chunk,int stage,const NamStageDef& def,uint64_t generation) const;
+ void runNamPipelineStage(juce::AudioBuffer<float>&,int channels,int offset,int count,int slot,NamWrapper*,NamPipelineChunk&);
+ std::vector<NamPipelineChunk> namPipelineChunks;
+ std::vector<std::atomic<uint64_t>> namTaskStarted,namTaskDone;
+ std::array<std::thread,4> namPipelineWorkers{};
+ std::atomic<bool> namPipelineWorkersStarted{false};
+ std::atomic<bool> namPipelineShutdown{false};
+ std::atomic<bool> namPipelineOption{[]{const char* v=std::getenv("PRIMOCSNAM_DISABLE_NAM_PIPELINE");return !(v&&std::string(v)!="0");}()};
+ std::atomic<bool> lastBlockUsedNamPipeline{false};
+ std::atomic<uint64_t> namPipelineCompleted{0};
+ std::mutex namPipelineMutex;
+ std::condition_variable namPipelineCv;
+ uint64_t namPipelineGeneration=0;
+ NamPipelineContext namPipelineContext{};
+ std::array<NamStageDef,namPipelineMaxStages> namPipelineStages{};
+ int namPipelineChunkCount=0,namPipelineStageCount=0;
  ModelPreview modelPreview;
  juce::SmoothedValue<float> previewMix;
  std::atomic<uint64_t> previewSequence{0},requestedPreview{0},activePreviewToken{0};

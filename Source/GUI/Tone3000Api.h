@@ -35,6 +35,27 @@ inline Reply request(juce::URL url, const juce::String& token = {}, bool post = 
     return reply;
 }
 
+// A Tone3000 *public* client ID is safe to embed (device flow carries no
+// secret); t3k_cs_... values are client secrets and are always rejected.
+inline bool isPublicClientId(const juce::String& candidate)
+{
+    const auto id = candidate.trim();
+    return !id.isEmpty() && id.length() <= 256 && !id.startsWith("t3k_cs_");
+}
+
+// Precedence: runtime environment override first, then the ID baked into the
+// build (PRIMO_TONE3000_CLIENT_ID). Invalid (e.g. secret) values fall through.
+inline juce::String resolveClientId(const juce::String& environmentValue, const juce::String& bakedValue)
+{
+    if (isPublicClientId(environmentValue))
+        return environmentValue.trim();
+
+    if (isPublicClientId(bakedValue))
+        return bakedValue.trim();
+
+    return {};
+}
+
 inline juce::URL deviceUrl(const juce::String& clientId)
 {
     return juce::URL(juce::String(api) + "oauth/device_authorization")

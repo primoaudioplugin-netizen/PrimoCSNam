@@ -1,6 +1,5 @@
 #include <JuceHeader.h>
 #include "HardwareLoopProbe.h"
-#include "../GUI/StandaloneIOPanel.h"
 #include "../GUI/PluginEditor.h"
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 
@@ -77,34 +76,27 @@ public:
   if(!check)properties.setStorageParameters(options);
   auto holder=std::make_unique<juce::StandalonePluginHolder>(check?nullptr:properties.getUserSettings(),false,juce::String{},nullptr,juce::Array<juce::StandalonePluginHolder::PluginInOuts>{},false);
   if(check)report.appendText("Motore audio inizializzato\n");
-  auto* primo=static_cast<PrimoPreNamAudioProcessor*>(holder->processor.get());
-  primo->openStandaloneIO=[this](juce::Component& editor){
-   if(ioWindow){ioWindow->toFront(true);return;}
-   juce::DialogWindow::LaunchOptions options;
-   options.dialogTitle="PrimoCSNam - I/O";
-   options.componentToCentreAround=&editor;
-   auto viewport=std::make_unique<juce::Viewport>();
-   viewport->setViewedComponent(new StandaloneIOPanel(window->getDeviceManager(),window->pluginHolder->getMuteInputValue()),true);
-   const auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForRect(editor.getScreenBounds());
-   auto area=display?display->userArea:juce::Rectangle<int>(800,600);
-   viewport->setSize(juce::jlimit(200,680,area.getWidth()-44),juce::jlimit(180,710,area.getHeight()-80));
-   options.content.setOwned(viewport.release());
-   options.dialogBackgroundColour=juce::Colour(0xff1c2225);
-   options.escapeKeyTriggersCloseButton=true;
-   options.useNativeTitleBar=true;
-   options.resizable=true;
-   ioWindow=options.launchAsync();
-  };
   window=std::make_unique<PrimoStandaloneWindow>(getApplicationName()+" "+getApplicationVersion(),juce::Colour(0xff202b30),std::move(holder));
   if(check)report.appendText("Finestra creata\n");
   window->setVisible(true);
- #if JUCE_WINDOWS
+  // Prefer the platform GPU-accelerated peer renderer when JUCE exposes one:
+  // Direct2D on Windows, CoreGraphics on macOS (JUCE 9 has no Metal peer
+  // engine; CoreGraphics is the accelerated path). Linux peers only offer
+  // the software renderer, so the editor's OpenGLContext provides the
+  // hardware path there and the peer engine is left unchanged.
   if(auto* peer=window->getPeer()){
-   const auto engines=peer->getAvailableRenderingEngines();
-   for(int i=0;i<engines.size();++i)
-    if(engines[i].containsIgnoreCase("Direct2D")){peer->setCurrentRenderingEngine(i);break;}
+   const char* preferred=nullptr;
+  #if JUCE_WINDOWS
+   preferred="Direct2D";
+  #elif JUCE_MACOS
+   preferred="CoreGraphics";
+  #endif
+   if(preferred!=nullptr){
+    const auto engines=peer->getAvailableRenderingEngines();
+    for(int i=0;i<engines.size();++i)
+     if(engines[i].containsIgnoreCase(preferred)){peer->setCurrentRenderingEngine(i);break;}
+   }
   }
- #endif
   if(renderCheck)juce::Timer::callAfterDelay(750,[this,extended]{checkRender(extended);});
   else if(moveCheck)juce::Timer::callAfterDelay(350,[this]{checkFullscreenMove();});
   else if(check)juce::Timer::callAfterDelay(350,[this]{checkWindow();});
@@ -115,7 +107,7 @@ public:
    juce::Timer::callAfterDelay(100,[]{if(auto* app=juce::JUCEApplicationBase::getInstance())app->systemRequestedQuit();});
   }else quit();
  }
- void shutdown() override {if(ioWindow)delete ioWindow.getComponent();window.reset();properties.saveIfNeeded();}
+ void shutdown() override {window.reset();properties.saveIfNeeded();}
 private:
  juce::File report;
  void checkRender(bool extended){
@@ -271,27 +263,37 @@ private:
     for(auto* child:editor->getChildren())
      if(child->isShowing() && child->isEnabled() && (dynamic_cast<juce::Button*>(child)||dynamic_cast<juce::Slider*>(child)||dynamic_cast<juce::ComboBox*>(child)))
       verify(screen.contains(child->getScreenBounds()),"accesso "+child->getName()+" "+child->getComponentID());
-    for(auto pair:{std::make_pair("NAM / IR LIBRARY","PrimoCSNam - Library NAM / IR"),std::make_pair("EQ / IR","PrimoCSNam - EQ / IR"),std::make_pair("I/O","PrimoCSNam - I/O")}){
-     auto* opener=findButton(pair.first);
-     if(opener && opener->onClick)opener->onClick();
-     juce::DialogWindow* dialog=nullptr;
-     for(int i=0;i<juce::TopLevelWindow::getNumTopLevelWindows();++i){
-      auto* w=juce::TopLevelWindow::getTopLevelWindow(i);
-      if(w->getName()==pair.second)dialog=dynamic_cast<juce::DialogWindow*>(w);
+     for(auto pair:{std::make_pair("NAM / IR LIBRARY","PrimoCSNam - Library NAM / IR"),std::make_pair("EQ / IR","PrimoCSNam - EQ / IR")}){
+      auto* opener=findButton(pair.first);
+      if(opener && opener->onClick)opener->onClick();
      }
-     if(dialog)lines.add(juce::String(pair.second)+" bounds="+dialog->getScreenBounds().toString());
-     verify(dialog && dialog->isShowing() && screen.contains(dialog->getScreenBounds()),pair.second);
-     if(dialog)dialog->exitModalState(0);
+     // The dialogs are created asynchronously, so verify their bounds
+     // from a later message-loop turn instead of racing their creation.
+     juce::Timer::callAfterDelay(700,[this,button,screen,lines,ok]() mutable {
+      auto verify=[&](bool result,const juce::String& text){ok=ok&&result;lines.add((result?"PASS ":"FAIL ")+text);};
+      for(auto pair:{std::make_pair("NAM / IR LIBRARY","PrimoCSNam - Library NAM / IR"),std::make_pair("EQ / IR","PrimoCSNam - EQ / IR")}){
+       juce::DialogWindow* dialog=nullptr;
+       for(int i=0;i<juce::TopLevelWindow::getNumTopLevelWindows();++i){
+        auto* w=juce::TopLevelWindow::getTopLevelWindow(i);
+        if(w->getName()==pair.second)dialog=dynamic_cast<juce::DialogWindow*>(w);
+       }
+       if(dialog)lines.add(juce::String(pair.second)+" bounds="+dialog->getScreenBounds().toString());
+       verify(dialog && dialog->isShowing() && screen.contains(dialog->getScreenBounds()),pair.second);
+       if(dialog)dialog->exitModalState(0);
+      }
+      button->onClick();
+      verify(!window->isFullScreen(),"uscita con lo stesso comando");
+      bool wrote=report.replaceWithText(lines.joinIntoString("\n"));
+      setApplicationReturnValue(ok&&wrote?0:1);
+      quit();
+     });
+     return;
     }
-    button->onClick();
-    verify(!window->isFullScreen(),"uscita con lo stesso comando");
    }
-  }
   bool wrote=report.replaceWithText(lines.joinIntoString("\n"));
   setApplicationReturnValue(ok&&wrote?0:1);
   quit();
  }
- juce::Component::SafePointer<juce::DialogWindow> ioWindow;
  juce::ApplicationProperties properties;
  std::unique_ptr<juce::StandaloneFilterWindow> window;
 };

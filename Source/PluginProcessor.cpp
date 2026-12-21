@@ -2,6 +2,10 @@
 
 #include "GUI/PluginEditor.h"
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#include <immintrin.h>
+#endif
+
 #include "PrimoSkin.h"
 
 #include "PresetBundle.h"
@@ -88,7 +92,7 @@ PrimoPreNamAudioProcessor::PrimoPreNamAudioProcessor():AudioProcessor(BusesPrope
 
 }
 
-PrimoPreNamAudioProcessor::~PrimoPreNamAudioProcessor(){stopTimer();++presetTicket;++modelEpoch;loader.removeAllJobs(true,-1);}
+PrimoPreNamAudioProcessor::~PrimoPreNamAudioProcessor(){stopTimer();stopNamPipelineWorkers();++presetTicket;++modelEpoch;loader.removeAllJobs(true,-1);}
 
 void PrimoPreNamAudioProcessor::configureHostBuses(const juce::String& name){
 
@@ -145,6 +149,19 @@ void PrimoPreNamAudioProcessor::prepareToPlay(double sr,int blockSize) {
  referenceDelay.prepare(104192);
 
  reference.setSize(2,juce::jmax(1,blockSize));
+
+ // Chunk-pipeline scratch and workers are prepared here (never on the audio
+ // thread): capacities derive from the host maximum block size, and blocks
+ // larger than the prepared capacity fall back to sequential rendering.
+ {
+  const int maxChunks=(reference.getNumSamples()+NamWrapper::quantum-1)/NamWrapper::quantum;
+  if((int)namPipelineChunks.size()!=maxChunks){
+   namPipelineChunks.assign((size_t)maxChunks,NamPipelineChunk{});
+   namTaskStarted=std::vector<std::atomic<uint64_t>>((size_t)maxChunks*(size_t)namPipelineMaxStages);
+   namTaskDone=std::vector<std::atomic<uint64_t>>((size_t)maxChunks*(size_t)namPipelineMaxStages);
+  }
+  startNamPipelineWorkers();
+ }
 
  outgoingAudio.setSize(getMainBusNumOutputChannels(),reference.getNumSamples());
 
@@ -632,6 +649,204 @@ bool PrimoPreNamAudioProcessor::canRenderParallelRoute() const {
 
 }
 
+static void namPipelineSpinPause(int& spin) noexcept {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ _mm_pause();
+#else
+ std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+ if(++spin>=1024){spin=0;std::this_thread::yield();}
+}
+
+void PrimoPreNamAudioProcessor::startNamPipelineWorkers(){
+
+ if(namPipelineWorkersStarted.load()||!namPipelineOption.load())return;
+
+ if(std::thread::hardware_concurrency()<4)return;
+
+ namPipelineShutdown.store(false);
+
+ try{
+  for(int slot=0;slot<4;++slot)
+   namPipelineWorkers[(size_t)slot]=std::thread([this,slot]{namPipelineWorkerLoop(slot);});
+ }catch(...){
+  stopNamPipelineWorkers();
+  return;
+ }
+
+ namPipelineWorkersStarted.store(true);
+
+}
+
+void PrimoPreNamAudioProcessor::stopNamPipelineWorkers(){
+
+ namPipelineShutdown.store(true);
+
+ {std::lock_guard<std::mutex> lock(namPipelineMutex);}
+
+ namPipelineCv.notify_all();
+
+ for(auto& worker:namPipelineWorkers)if(worker.joinable())worker.join();
+
+ namPipelineWorkersStarted.store(false);
+
+}
+
+bool PrimoPreNamAudioProcessor::namTaskReady(int chunk,int stage,const NamStageDef& def,uint64_t generation) const {
+
+ const auto index=(size_t)chunk*(size_t)namPipelineMaxStages+(size_t)stage;
+
+ if(namTaskStarted[index].load()==generation)return false;
+
+ if(stage>0&&namTaskDone[index-1].load()!=generation)return false;
+
+ if(chunk>0&&namTaskDone[index-(size_t)namPipelineMaxStages].load()!=generation)return false;
+
+ if(chunk>0&&def.extraDep>=0&&namTaskDone[(size_t)(chunk-1)*(size_t)namPipelineMaxStages+(size_t)def.extraDep].load()!=generation)return false;
+
+ return true;
+
+}
+
+void PrimoPreNamAudioProcessor::namPipelineWorkerLoop(int slot){
+
+ uint64_t seenGeneration=0;
+
+ while(true){
+
+  NamPipelineContext context;
+  std::array<NamStageDef,namPipelineMaxStages> stages{};
+  int chunkCount=0,stageCount=0;
+  uint64_t generation=0;
+
+  {
+   std::unique_lock<std::mutex> lock(namPipelineMutex);
+
+   namPipelineCv.wait(lock,[&]{return namPipelineShutdown.load()||namPipelineGeneration>seenGeneration;});
+
+   if(namPipelineShutdown.load())return;
+
+   generation=namPipelineGeneration;seenGeneration=generation;
+   context=namPipelineContext;stages=namPipelineStages;
+   chunkCount=namPipelineChunkCount;stageCount=namPipelineStageCount;
+  }
+
+  int myStage=-1;
+
+  for(int s=0;s<stageCount;++s)if(stages[(size_t)s].worker==slot){myStage=s;break;}
+
+  if(myStage<0||context.buffer==nullptr||context.routeModels==nullptr)continue;
+
+  const auto& def=stages[(size_t)myStage];
+  int spin=0;
+
+  for(int chunk=0;chunk<chunkCount;){
+   if(namTaskReady(chunk,myStage,def,generation)){
+    namTaskStarted[(size_t)chunk*(size_t)namPipelineMaxStages+(size_t)myStage].store(generation);
+    const int offset=chunk*NamWrapper::quantum;
+    const int count=std::min(NamWrapper::quantum,context.sliceSamples-offset);
+    runNamPipelineStage(*context.buffer,context.channels,offset,count,slot,(*context.routeModels)[(size_t)slot],namPipelineChunks[(size_t)chunk]);
+    namTaskDone[(size_t)chunk*(size_t)namPipelineMaxStages+(size_t)myStage].store(generation);
+    namPipelineCompleted.fetch_add(1);
+    ++chunk;
+   }else{
+    namPipelineSpinPause(spin);
+   }
+  }
+
+ }
+
+}
+
+void PrimoPreNamAudioProcessor::runNamPipelineStage(juce::AudioBuffer<float>& b,int channels,int offset,int count,int slot,NamWrapper* model,NamPipelineChunk& ctx){
+
+ if(!model||!ctx.namRender[(size_t)slot])return;
+
+ auto renderNam=[&](NamWrapper& m){
+
+  if(channels!=2||!ctx.msMode[(size_t)slot]){m.process(b,offset,count);return;}
+
+  auto* midChannel=b.getWritePointer(0,offset);
+
+  auto* side=b.getWritePointer(1,offset);
+
+  for(int i=0;i<count;++i){
+
+   const float left=midChannel[i],right=side[i];
+
+   midChannel[i]=0.5f*(left+right);
+
+   side[i]=0.5f*(left-right);
+
+  }
+
+  m.process(b,offset,count);
+
+  const float balance=ctx.msBalance[(size_t)slot];
+
+  const float midGain=1.f-std::max(0.f,balance);
+
+  const float sideGain=1.f+std::min(0.f,balance);
+
+  for(int i=0;i<count;++i){
+
+   const float mid=midChannel[i]*midGain,sideGainSample=side[i]*sideGain;
+
+   midChannel[i]=mid+sideGainSample;
+
+   side[i]=mid-sideGainSample;
+
+  }
+
+ };
+
+ if(modelPreview.slot!=slot||!modelPreview.crossfade){renderNam(*model);return;}
+
+ auto* original=models[(size_t)slot].get();
+
+ if(!previewMix.isSmoothing()&&previewMix.getCurrentValue()==0.f){
+
+  if(original)renderNam(*original);
+
+  return;
+
+ }
+
+ NamDryBlock input{},preview{};
+
+ auto capture=[&](NamDryBlock& dry){
+  for(int c=0;c<channels;++c)std::copy_n(b.getReadPointer(c,offset),count,dry[(size_t)c].begin());
+ };
+
+ capture(input);
+
+ // The preview capture renders the stored preview model, which is null in
+ // the commit-remaining state (slot was empty): the capture then holds the
+ // untouched input, preserving the ramp slope exactly as before.
+ if(modelPreview.model)renderNam(*modelPreview.model);
+
+ capture(preview);
+
+ for(int c=0;c<channels;++c)std::copy_n(input[(size_t)c].begin(),count,b.getWritePointer(c,offset));
+
+ if(original)renderNam(*original);
+
+ for(int i=0;i<count;++i){
+
+  const auto mixValue=previewMix.getNextValue();
+
+  for(int c=0;c<channels;++c){
+
+   const auto sample=b.getSample(c,offset+i);
+
+   b.setSample(c,offset+i,juce::jmap(mixValue,sample,preview[(size_t)c][(size_t)i]));
+
+  }
+
+ }
+
+}
+
 void PrimoPreNamAudioProcessor::processSlice(juce::AudioBuffer<float>& full,int blockOffset,bool fadingOut,std::array<float,3>& reductions){
 
  auto b=getBusBuffer(full,false,0);
@@ -740,143 +955,33 @@ void PrimoPreNamAudioProcessor::processSlice(juce::AudioBuffer<float>& full,int 
 
  const float detectorHpf=value("dyn_sc_hpf");
 
- using DryBlock=std::array<std::array<float,NamWrapper::quantum>,2>;
 
- auto captureDry=[&](DryBlock& dry,int offset,int count){
+ auto captureDry=[&](NamDryBlock& dry,int offset,int count){
 
   for(int c=0;c<channels;++c)std::copy_n(b.getReadPointer(c,offset),count,dry[(size_t)c].begin());
 
  };
 
- auto renderNam=[&](NamWrapper& model,size_t slot,int offset,int count){
-
-  if(channels!=2 || value(namMsModeIds[slot])<0.5f){
-
-   model.process(b,offset,count);
-
-   return;
-
-  }
-
-  auto* midChannel=b.getWritePointer(0,offset);
-
-  auto* side=b.getWritePointer(1,offset);
-
-  for(int i=0;i<count;++i){
-
-   const float left=midChannel[i],right=side[i];
-
-   midChannel[i]=0.5f*(left+right);
-
-   side[i]=0.5f*(left-right);
-
-  }
-
-  model.process(b,offset,count);
-
-  const float balance=value(namMsBalanceIds[slot]);
-
-  const float midGain=1.f-std::max(0.f,balance);
-
-  const float sideGain=1.f+std::min(0.f,balance);
-
-  for(int i=0;i<count;++i){
-
-   const float m=midChannel[i]*midGain,s=side[i]*sideGain;
-
-   midChannel[i]=m+s;
-
-   side[i]=m-s;
-
-  }
-
- };
-
- auto renderSelectedNam=[&](NamWrapper* model,size_t slot,int offset,int count){
-
-  if(modelPreview.slot!=(int)slot || !modelPreview.crossfade){
-
-   if(model)renderNam(*model,slot,offset,count);
-
-   return;
-
-  }
-
-  auto* original=models[slot].get();
-
-  if(!previewMix.isSmoothing() && previewMix.getCurrentValue()==0.f){
-
-   if(original)renderNam(*original,slot,offset,count);
-
-   return;
-
-  }
-
-  DryBlock input{},preview{};
-
-  captureDry(input,offset,count);
-
-  if(modelPreview.model)renderNam(*modelPreview.model,slot,offset,count);
-
-  captureDry(preview,offset,count);
-
-  for(int c=0;c<channels;++c)std::copy_n(input[(size_t)c].begin(),count,b.getWritePointer(c,offset));
-
-  if(original)renderNam(*original,slot,offset,count);
-
-  for(int i=0;i<count;++i){
-
-   const auto mixValue=previewMix.getNextValue();
-
-   for(int c=0;c<channels;++c){
-
-    const auto sample=b.getSample(c,offset+i);
-
-    b.setSample(c,offset+i,juce::jmap(mixValue,sample,preview[(size_t)c][(size_t)i]));
-
-   }
-
-  }
-
- };
-
- auto processNam=[&](NamWrapper* model,size_t slot,size_t module,int offset,int count){
-
+ auto decideNam=[&](size_t slot,size_t module,NamPipelineChunk& ctx){
   auto& resume=path.namResume[slot];
-
-  if(!model){resume.suspended=false;resume.warmup=0;resume.wet.setCurrentAndTargetValue(1);return;}
-
+  ctx.msMode[slot]=value(namMsModeIds[slot])>0.5f;
+  ctx.msBalance[slot]=value(namMsBalanceIds[slot]);
+  auto* model=routeModels[slot];
+  if(!model){resume.suspended=false;resume.warmup=0;resume.wet.setCurrentAndTargetValue(1);ctx.namRender[slot]=false;return;}
   if(path.moduleWet[module].getCurrentValue()==0 && path.moduleWet[module].getTargetValue()==0){
-
    resume.suspended=true;
-
+   ctx.namRender[slot]=false;
    return;
-
   }
-
   if(resume.suspended){
-
    resume.suspended=false;
-
    resume.warmup=juce::roundToInt(rate*0.05)+2*model->getLatencySamples();
-
    resume.wet.setCurrentAndTargetValue(0);
-
   }
-
-  // No lockstep shadow rendering: it doubled NAM/IR realtime cost on every
-
-  // block. At a reorder the banks swap roles and the candidate (ex-shadow)
-
-  // history fills during the existing warmup while the outgoing route stays
-
-  // audible, followed by the equal-power crossfade.
-
-  renderSelectedNam(model,slot,offset,count);
-
+  ctx.namRender[slot]=true;
  };
 
- auto blendModule=[&](const DryBlock& dry,StereoDelay& delay,int samples,size_t module,size_t slot,int offset,int count){
+ auto blendModule=[&](const NamDryBlock& dry,StereoDelay& delay,int samples,size_t module,size_t slot,int offset,int count){
 
   auto& resume=path.namResume[slot];
 
@@ -930,349 +1035,540 @@ void PrimoPreNamAudioProcessor::processSlice(juce::AudioBuffer<float>& full,int 
 
  }
 
- for(int offset=0;offset<n;offset+=NamWrapper::quantum) {
+  const int chunkCount=(n+NamWrapper::quantum-1)/NamWrapper::quantum;
 
-  int count=juce::jmin(NamWrapper::quantum,n-offset);
+  int activeNamModels=0;for(auto* m:routeModels)if(m)++activeNamModels;
 
-  std::array<float,9> eq{};for(size_t i=0;i<eq.size();++i)eq[i]=path.eqSmooth[i].skip(count);
+  // The four NAM slots form a serial chain, so a NAM stage cannot run in
+  // parallel with the previous stage of the same chunk. Parallelism comes
+  // from pipelining across chunks: slot workers process chunk c of their
+  // stage while the audio thread advances chunk c+1 through the stages it
+  // owns. Eligibility is conservative; transitions, previews, ping and
+  // parallel-route warmup always take the sequential path.
+  const bool usePipeline=!outgoing&&namPipelineWorkersStarted.load()&&namPipelineOption.load()
+   &&!pingInProgress.load()&&modelPreview.model==nullptr
+   &&parallelSamplesLeft==0&&parallelWarmupSamples==0&&!fadingOut
+   &&chunkCount>=4&&chunkCount<=(int)namPipelineChunks.size()
+   &&activeNamModels>=2&&channels>=1&&channels<=2;
 
-  path.hp.set(rate,eq[0],0.7071f,0,0);path.lp.set(rate,eq[1],0.7071f,0,1);
+  if(!outgoing)lastBlockUsedNamPipeline.store(usePipeline);
 
-  path.low.set(rate,eq[2],0.7071f,eq[3],3);path.mid.set(rate,eq[4],eq[6],eq[5],2);path.high.set(rate,eq[7],0.7071f,eq[8],4);
+  NamPipelineChunk localChunk{};
 
-  if(!advancedCarver){
+  auto ctxFor=[&](int c)->NamPipelineChunk&{return usePipeline?namPipelineChunks[(size_t)c]:localChunk;};
 
-   path.carverSamplesUntilUpdate=0;
+  std::array<NamStageDef,namPipelineMaxStages> stageDefs{};
+  int stageCount=0;
 
-   const float response=path.carverEnvelope/0.1258925f;
+  auto addStage=[&](NamStageKind kind,int worker,int slot,int module,int section,int latencySamples){
+   const int index=stageCount++;
+   stageDefs[(size_t)index]={kind,slot,module,worker,-1,section,latencySamples};
+   return index;
+  };
 
-   const float cut=-12*carverDepth/100*juce::jlimit(0.0f,1.0f,response);
+  const int setupStage=addStage(NamStageKind::setup,-1,-1,-1,-1,0);
 
-   path.carver.set(rate,carverFrequency,carverQ,cut,carverType);
-
-  }
-
-  int upstreamLatency=0;
+  int preGainStage=-1,eqDspStage=-1,irDspStage=-1,drivePreStage=-1;
+  int blendPreStage=-1,blendEqStage=-1,blendTapeStage=-1,drivePostStage=-1;
 
   for(int section:processingOrder){
 
-   const bool before=hardwarePosition==section+1 || hardwarePosition==section+13;
+   const bool before=hardwarePosition==section+1||hardwarePosition==section+13;
 
-   if(!outgoing && before)processHardware(full,b,offset,count,hardwareEnabled,hardwareMode);
-
-   if(hardwareEnabled && before)upstreamLatency+=effectiveHardwareLatency;
+   if(before)addStage(NamStageKind::hardwareBefore,-1,-1,-1,section,0);
 
    if(section!=replacedSection)switch(section){
 
-   case 0:{
+    case 0:{
+     preGainStage=addStage(NamStageKind::preGain,-1,0,4,section,0);
+     if(processingModels[0])addStage(NamStageKind::nam,0,0,-1,section,0);
+     blendPreStage=addStage(NamStageKind::blend,-1,0,4,section,processingModels[0]?processingModels[0]->getLatencySamples():0);
+     break;}
 
-  DryBlock preDry{};
+    case 1:{addStage(NamStageKind::filter,-1,-1,-1,section,0);break;}
 
-  captureDry(preDry,offset,count);
+    case 2:{
+     eqDspStage=addStage(NamStageKind::eqDsp,-1,1,1,section,0);
+     if(processingModels[1])addStage(NamStageKind::nam,1,1,-1,section,0);
+     blendEqStage=addStage(NamStageKind::blend,-1,1,1,section,processingModels[1]?processingModels[1]->getLatencySamples():0);
+     break;}
 
-  for(int i=offset;i<offset+count;++i) {
+    case 3:{addStage(NamStageKind::dynamics,-1,-1,-1,section,0);break;}
 
-   float gain=path.inputGain.getNextValue(), power=0;
+    case 4:{
+     drivePreStage=addStage(NamStageKind::drivePre,-1,2,2,section,0);
+     if(processingModels[2])addStage(NamStageKind::nam,2,2,-1,section,0);
+     drivePostStage=addStage(NamStageKind::drivePost,-1,2,2,section,0);
+     break;}
 
-   for(int c=0;c<channels;++c){auto x=b.getSample(c,i)*gain;power+=x*x;}
+    case 5:{
+     irDspStage=addStage(NamStageKind::irDsp,-1,3,3,section,0);
+     if(processingModels[3])addStage(NamStageKind::nam,3,3,-1,section,0);
+     const int tapeLatency=(routeIR?routeIR->latency():0)+(processingModels[3]?processingModels[3]->getLatencySamples():0);
+     blendTapeStage=addStage(NamStageKind::blend,-1,3,3,section,tapeLatency);
+     break;}
 
-   path.energy=inputPole*path.energy+(1-inputPole)*power/(float)channels;
+   }
 
-   // Auto gain targets -18 dBFS RMS, capped at +/- 18 dB; noise gate prevents silence pumping.
-
-   float target=autoEnabled && path.energy>1e-8f ? juce::jlimit(0.1258925f,7.943282f,0.1258925f/std::sqrt(path.energy)):1;
-
-   path.autoLevel=inputPole*path.autoLevel+(1-inputPole)*target;
-
-   gain*=path.polarity.getNextValue();
-
-   for(int c=0;c<channels;++c)b.setSample(c,i,b.getSample(c,i)*gain*path.autoLevel);
+   if(hardwarePosition==section+7)addStage(NamStageKind::hardwareAfter,-1,-1,-1,section,0);
 
   }
 
-  processNam(processingModels[0],0,4,offset,count);
+  if(hardwarePosition==0)addStage(NamStageKind::hardwareFinal,-1,-1,-1,-1,0);
 
-   const int preLatency=processingModels[0]?processingModels[0]->getLatencySamples():0;
+  // Cross-chunk state also flows through the blend/drive-post stages that
+  // advance the module smoothers and NAM resume state read by the next
+  // chunk's deciding stage; encode those edges explicitly.
+  // The EQ stage reads the live smoothed EQ values (neutral check), so the
+  // next chunk's EQ skip must wait for the previous chunk's EQ stage.
+  if(setupStage>=0&&eqDspStage>=0)stageDefs[(size_t)setupStage].extraDep=eqDspStage;
+  if(preGainStage>=0&&blendPreStage>=0)stageDefs[(size_t)preGainStage].extraDep=blendPreStage;
+  if(eqDspStage>=0&&blendEqStage>=0)stageDefs[(size_t)eqDspStage].extraDep=blendEqStage;
+  if(irDspStage>=0&&blendTapeStage>=0)stageDefs[(size_t)irDspStage].extraDep=blendTapeStage;
+  if(drivePreStage>=0&&drivePostStage>=0)stageDefs[(size_t)drivePreStage].extraDep=drivePostStage;
 
-   blendModule(preDry,path.preDryDelay,preLatency,4,0,offset,count);
+  auto runMainStage=[&](const NamStageDef& def,int chunk){
 
-   upstreamLatency+=preLatency;break;}
+   auto& ctx=ctxFor(chunk);
 
-   case 1:{
+   const int offset=chunk*NamWrapper::quantum;
 
-  auto& filters=path.moduleWet[0];
+   const int count=std::min(NamWrapper::quantum,n-offset);
 
-  const bool filtersSuspended=filters.getCurrentValue()==0.f && filters.getTargetValue()==0.f;
+   switch(def.kind){
 
-  if(!filtersSuspended)for(int i=offset;i<offset+count;++i) {
+   case NamStageKind::setup:{
 
-   const float filterWet=filters.getNextValue();
+    ctx.upstreamLatency=0;
 
-   for(int c=0;c<channels;++c){
+    for(size_t i=0;i<ctx.eq.size();++i)ctx.eq[i]=path.eqSmooth[i].skip(count);
 
-    const float dry=b.getSample(c,i);
+    break;}
 
-    b.setSample(c,i,juce::jmap(filterWet,dry,path.lp.tick(c,path.hp.tick(c,dry))));
+   case NamStageKind::hardwareBefore:{
+
+    if(!outgoing)processHardware(full,b,offset,count,hardwareEnabled,hardwareMode);
+
+    if(hardwareEnabled)ctx.upstreamLatency+=effectiveHardwareLatency;
+
+    break;}
+
+   case NamStageKind::hardwareAfter:{
+
+    if(!outgoing){processHardware(full,b,offset,count,hardwareEnabled,hardwareMode);if(hardwareEnabled)ctx.upstreamLatency+=effectiveHardwareLatency;}
+
+    break;}
+
+   case NamStageKind::hardwareFinal:{
+
+    if(!outgoing)processHardware(full,b,offset,count,hardwareEnabled,hardwareMode);
+
+    break;}
+
+   case NamStageKind::preGain:{
+
+    captureDry(ctx.dry[0],offset,count);
+
+    for(int i=offset;i<offset+count;++i) {
+
+     float gain=path.inputGain.getNextValue(), power=0;
+
+     for(int c=0;c<channels;++c){auto x=b.getSample(c,i)*gain;power+=x*x;}
+
+     path.energy=inputPole*path.energy+(1-inputPole)*power/(float)channels;
+
+     // Auto gain targets -18 dBFS RMS, capped at +/- 18 dB; noise gate prevents silence pumping.
+
+     float target=autoEnabled && path.energy>1e-8f ? juce::jlimit(0.1258925f,7.943282f,0.1258925f/std::sqrt(path.energy)):1;
+
+     path.autoLevel=inputPole*path.autoLevel+(1-inputPole)*target;
+
+     gain*=path.polarity.getNextValue();
+
+     for(int c=0;c<channels;++c)b.setSample(c,i,b.getSample(c,i)*gain*path.autoLevel);
+
+    }
+
+    decideNam(0,4,ctx);
+
+    break;}
+
+   case NamStageKind::blend:{
+
+    auto& delay=def.slot==0?path.preDryDelay:def.slot==1?path.eqDryDelay:path.tapeDryDelay;
+
+    blendModule(ctx.dry[(size_t)def.slot],delay,def.latencySamples,(size_t)def.module,(size_t)def.slot,offset,count);
+
+    ctx.upstreamLatency+=def.latencySamples;
+
+    break;}
+
+   case NamStageKind::filter:{
+
+    path.hp.set(rate,ctx.eq[0],0.7071f,0,0);path.lp.set(rate,ctx.eq[1],0.7071f,0,1);
+
+    auto& filters=path.moduleWet[0];
+
+    const bool filtersSuspended=filters.getCurrentValue()==0.f && filters.getTargetValue()==0.f;
+
+    if(!filtersSuspended)for(int i=offset;i<offset+count;++i) {
+
+     const float filterWet=filters.getNextValue();
+
+     for(int c=0;c<channels;++c){
+
+      const float dry=b.getSample(c,i);
+
+      b.setSample(c,i,juce::jmap(filterWet,dry,path.lp.tick(c,path.hp.tick(c,dry))));
+
+     }
+
+    }
+
+    break;}
+
+   case NamStageKind::eqDsp:{
+
+    captureDry(ctx.dry[1],offset,count);
+
+    path.low.set(rate,ctx.eq[2],0.7071f,ctx.eq[3],3);path.mid.set(rate,ctx.eq[4],ctx.eq[6],ctx.eq[5],2);path.high.set(rate,ctx.eq[7],0.7071f,ctx.eq[8],4);
+
+    if(!advancedCarver){
+
+     path.carverSamplesUntilUpdate=0;
+
+     const float response=path.carverEnvelope/0.1258925f;
+
+     const float cut=-12*carverDepth/100*juce::jlimit(0.0f,1.0f,response);
+
+     path.carver.set(rate,carverFrequency,carverQ,cut,carverType);
+
+    }
+
+    const auto neutral=[&](int i){return path.eqSmooth[(size_t)i].getCurrentValue()==0.f
+
+        && path.eqSmooth[(size_t)i].getTargetValue()==0.f;};
+
+    const bool eqSuspended=carverDepth<=0.f && neutral(3) && neutral(5) && neutral(8)
+
+        && path.moduleWet[1].getCurrentValue()==0.f && path.moduleWet[1].getTargetValue()==0.f;
+
+    if(eqSuspended){path.carverEnvelope=0;path.carverSamplesUntilUpdate=0;}
+
+    else for(int i=offset;i<offset+count;++i){
+
+     // The coefficient clock follows EQ samples across host callback boundaries.
+
+     if(advancedCarver && path.carverSamplesUntilUpdate--==0){
+
+      const float response=juce::Decibels::gainToDecibels(path.carverEnvelope/threshold)/12.f;
+
+      const float cut=-12*carverDepth/100*juce::jlimit(0.0f,1.0f,response);
+
+      path.carver.set(rate,carverFrequency,carverQ,cut,carverType);
+
+      path.carverSamplesUntilUpdate=NamWrapper::quantum-1;
+
+     }
+
+     float power=0;
+
+     for(int c=0;c<channels;++c){
+
+      const float x=b.getSample(c,i);power+=x*x;
+
+      b.setSample(c,i,path.carver.tick(c,path.high.tick(c,path.mid.tick(c,path.low.tick(c,x)))));
+
+     }
+
+     float e=std::sqrt(power/(float)channels);float pole=e>path.carverEnvelope?attackPole:recoveryPole;
+
+     path.carverEnvelope=pole*path.carverEnvelope+(1-pole)*e;
+
+    }
+
+    decideNam(1,1,ctx);
+
+    break;}
+
+   case NamStageKind::dynamics:{
+
+    path.gate.process(b,offset,count,value("gate_enabled")>0.5f,value("gate_threshold"),value("gate_hold"),value("gate_release"));blockGateReduction=juce::jmax(blockGateReduction,path.gate.getReductionDb());
+
+    NamDryBlock keyData{};float* keyPointers[]={keyData[0].data(),keyData[1].data()};juce::AudioBuffer<float> alignedKey(keyPointers,2,count);
+
+    for(int i=0;i<count;++i){
+
+     std::array<float,2> sample{};
+
+     if(externalAvailable){
+
+      sample[0]=finiteAudio(sidechain.getSample(0,offset+i));
+
+      sample[1]=sidechain.getNumChannels()==2?finiteAudio(sidechain.getSample(1,offset+i)):sample[0];
+
+     }
+
+     const auto key=path.sidechainDelay.tick(sample,ctx.upstreamLatency);
+
+     if(useExternal)for(int ch=0;ch<2;++ch)alignedKey.setSample(ch,i,key[(size_t)ch]);
+
+    }
+
+    const DynamicsStage::Settings settings={value("dyn_enabled")>0.5f,value("dyn_threshold"),value("dyn_ratio"),value("dyn_attack"),value("dyn_release"),value("dyn_knee"),value("dyn_makeup"),value("dyn_mix")};
+
+    const bool trace=!outgoing && useExternal && settings.enabled && path.gate.isFullyDry()
+
+        && !path.driveSuspended && canRenderParallelRoute() && path.driveStage.usesFixedLatency()
+
+        && (ctx.upstreamLatency==0 || ctx.upstreamLatency==path.driveStage.getLatencySamples());
+
+    if(trace && ctx.upstreamLatency==0){
+
+     if(gainCount==0){
+
+      for(auto& checkpoint:detectorCheckpoints)checkpoint.age=-1;
+
+     }
+
+     if(detectorCheckpoints[0].age<0 || detectorCheckpoints[0].age>=64){
+
+      detectorCheckpoints[1]=detectorCheckpoints[0];
+
+      detectorCheckpoints[0]={path.dynamics,0};
+
+     }
+
+     for(auto& checkpoint:detectorCheckpoints)if(checkpoint.age>=0)checkpoint.age+=count;
+
+    }
+
+    std::array<float,64> gains;
+
+    path.dynamics.process(b,offset,count,settings,useExternal?&alignedKey:nullptr,detectorHpf,0,trace?gains.data():nullptr);
+
+    if(!outgoing){
+
+     if(!trace || previousDetectorSettings!=settings || previousDetectorHpf!=detectorHpf)gainCount=0;
+
+     if(trace){
+
+      previousDetectorSettings=settings;
+
+      previousDetectorHpf=detectorHpf;
+
+      for(int i=0;i<count;++i){detectorGains[gainWrite]=gains[i];gainWrite=(gainWrite+1)%256;}
+
+      gainCount=std::min(256,gainCount+count);
+
+     }
+
+    }
+
+    blockReduction=juce::jmax(blockReduction,path.dynamics.getReductionDb());
+
+    break;}
+
+   case NamStageKind::drivePre:{
+
+    for(int i=0;i<count;++i){float t=path.trim.getNextValue();for(int c=0;c<channels;++c){ctx.dry[2][(size_t)c][(size_t)i]=b.getSample(c,offset+i);b.setSample(c,offset+i,b.getSample(c,offset+i)*t);}}
+
+    for(int i=0;i<count;++i){ctx.driveAmounts[(size_t)i]=path.drive.getNextValue();ctx.driveWarms[(size_t)i]=path.warm.getNextValue();ctx.driveWetLevels[(size_t)i]=path.mix.getNextValue()*path.moduleWet[2].getNextValue();ctx.driveMatches[(size_t)i]=path.match.getNextValue();}
+
+    const auto end=std::make_reverse_iterator(ctx.driveWetLevels.begin());
+
+    const auto start=std::make_reverse_iterator(ctx.driveWetLevels.begin()+count);
+
+    const int trailingDry=(int)std::distance(start,std::find_if(start,end,[](float wet){return wet>0.0f;}));
+
+    const bool audible=trailingDry<count;
+
+    // A short zero crossing in automation must not suspend the Drive path.
+
+    path.driveDrySamples=audible?trailingDry:juce::jmin(NamWrapper::quantum,path.driveDrySamples+count);
+
+    auto* driveModel=processingModels[2];
+
+    const int modelLatency=driveModel?driveModel->getLatencySamples():0;
+
+    const int firLatency=path.driveStage.getLatencySamples();
+
+    const bool suspend=!audible && ((!driveModel && firLatency==0) || path.driveDrySamples>=NamWrapper::quantum);
+
+    if(!outgoing && suspend)gainCount=0;
+
+    if(!suspend){
+
+     if(path.driveSuspended){
+
+      path.driveStage.resetHistory();
+
+      // Feed the retained NAM state new input while its output is still muted.
+
+      path.driveWarmup=(driveModel?juce::roundToInt(rate*0.05)+2*modelLatency:0)+2*firLatency;
+
+      path.driveResumeWet.setCurrentAndTargetValue(0.0f);
+
+      path.driveSuspended=false;
+
+     }
+
+    }else if(driveModel || firLatency!=0){
+
+     path.driveSuspended=true;
+
+    }
+
+    ctx.driveSuspend=suspend;
+
+    ctx.driveParallelDelay=firLatency+modelLatency;
+
+    ctx.msMode[2]=value(namMsModeIds[2])>0.5f;
+
+    ctx.msBalance[2]=value(namMsBalanceIds[2]);
+
+    ctx.namRender[2]=!suspend && driveModel!=nullptr;
+
+    break;}
+
+   case NamStageKind::drivePost:{
+
+    if(!ctx.driveSuspend)path.driveStage.process(b,offset,count,ctx.driveAmounts,ctx.driveWarms,asymmetric,value("drive_legacy")>0.5f);
+
+    for(int i=0;i<count;++i){auto delayed=path.consoleDryDelay.tick({ctx.dry[2][0][(size_t)i],ctx.dry[2][1][(size_t)i]},ctx.driveParallelDelay);
+
+     float wet=ctx.driveWetLevels[(size_t)i];
+
+     if(wet>0.0f){
+
+      if(path.driveWarmup>0){--path.driveWarmup;wet=0.0f;}
+
+      else{
+
+       path.driveResumeWet.setTargetValue(1.0f);
+
+       wet*=path.driveResumeWet.getNextValue();
+
+      }
+
+     }
+
+     for(int c=0;c<channels;++c)b.setSample(c,offset+i,juce::jmap(wet,delayed[(size_t)c],b.getSample(c,offset+i)*ctx.driveMatches[(size_t)i]));
+
+    }
+
+    ctx.upstreamLatency+=ctx.driveParallelDelay;
+
+    break;}
+
+   case NamStageKind::irDsp:{
+
+    captureDry(ctx.dry[3],offset,count);
+
+    const float tapeWet=value("ir_enabled")>0.5f?value("ir_mix")/100:0.f;
+
+    // Always run the stage: its internal wet ramp (30 ms) crossfades enable/disable
+    // transitions and its latency-matched dry delay must keep advancing while
+    // disabled, otherwise resuming clicks (live finding, Dec 2026). The FIR
+    // itself is still skipped inside IRStage once wet has settled to zero.
+
+    if(routeIR)routeIR->process(b,offset,count,tapeWet,value("ir_gain"));
+
+    // Shadow IR is not rendered in lockstep either (see decideNam note):
+    // after a bank swap it fills during warmup while the outgoing route plays.
+
+    decideNam(3,3,ctx);
+
+    break;}
+
+   default:
+    break;
 
    }
 
-  }
+  };
 
-   break;}
+  if(!usePipeline){
 
-   case 2:{
+   for(int chunk=0;chunk<chunkCount;++chunk){
 
-  DryBlock eqDry{};captureDry(eqDry,offset,count);
+    const int offset=chunk*NamWrapper::quantum;
 
-  const auto neutral=[&](int i){return path.eqSmooth[(size_t)i].getCurrentValue()==0.f
+    const int count=std::min(NamWrapper::quantum,n-offset);
 
-      && path.eqSmooth[(size_t)i].getTargetValue()==0.f;};
+    for(int s=0;s<stageCount;++s){
 
-  const bool eqSuspended=carverDepth<=0.f && neutral(3) && neutral(5) && neutral(8)
+     const auto& def=stageDefs[(size_t)s];
 
-      && path.moduleWet[1].getCurrentValue()==0.f && path.moduleWet[1].getTargetValue()==0.f;
-
-  if(eqSuspended){path.carverEnvelope=0;path.carverSamplesUntilUpdate=0;}
-
-  else for(int i=offset;i<offset+count;++i){
-
-   // The coefficient clock follows EQ samples across host callback boundaries.
-
-   if(advancedCarver && path.carverSamplesUntilUpdate--==0){
-
-    const float response=juce::Decibels::gainToDecibels(path.carverEnvelope/threshold)/12.f;
-
-    const float cut=-12*carverDepth/100*juce::jlimit(0.0f,1.0f,response);
-
-    path.carver.set(rate,carverFrequency,carverQ,cut,carverType);
-
-    path.carverSamplesUntilUpdate=NamWrapper::quantum-1;
-
-   }
-
-   float power=0;
-
-   for(int c=0;c<channels;++c){
-
-    const float x=b.getSample(c,i);power+=x*x;
-
-    b.setSample(c,i,path.carver.tick(c,path.high.tick(c,path.mid.tick(c,path.low.tick(c,x)))));
-
-   }
-
-   float e=std::sqrt(power/(float)channels);float pole=e>path.carverEnvelope?attackPole:recoveryPole;
-
-   path.carverEnvelope=pole*path.carverEnvelope+(1-pole)*e;
-
-  }
-
-  processNam(processingModels[1],1,1,offset,count);
-
-  blendModule(eqDry,path.eqDryDelay,processingModels[1]?processingModels[1]->getLatencySamples():0,1,1,offset,count);
-
-   upstreamLatency+=processingModels[1]?processingModels[1]->getLatencySamples():0;break;}
-
-   case 3:{
-
-  path.gate.process(b,offset,count,value("gate_enabled")>0.5f,value("gate_threshold"),value("gate_hold"),value("gate_release"));blockGateReduction=juce::jmax(blockGateReduction,path.gate.getReductionDb());
-
-  DryBlock keyData{};float* keyPointers[]={keyData[0].data(),keyData[1].data()};juce::AudioBuffer<float> alignedKey(keyPointers,2,count);
-
-  for(int i=0;i<count;++i){
-
-   std::array<float,2> sample{};
-
-   if(externalAvailable){
-
-    sample[0]=finiteAudio(sidechain.getSample(0,offset+i));
-
-    sample[1]=sidechain.getNumChannels()==2?finiteAudio(sidechain.getSample(1,offset+i)):sample[0];
-
-   }
-
-   const auto key=path.sidechainDelay.tick(sample,upstreamLatency);
-
-   if(useExternal)for(int ch=0;ch<2;++ch)alignedKey.setSample(ch,i,key[(size_t)ch]);
-
-  }
-
-  const DynamicsStage::Settings settings={value("dyn_enabled")>0.5f,value("dyn_threshold"),value("dyn_ratio"),value("dyn_attack"),value("dyn_release"),value("dyn_knee"),value("dyn_makeup"),value("dyn_mix")};
-
-  const bool trace=!outgoing && useExternal && settings.enabled && path.gate.isFullyDry()
-
-      && !path.driveSuspended && canRenderParallelRoute() && path.driveStage.usesFixedLatency()
-
-      && (upstreamLatency==0 || upstreamLatency==path.driveStage.getLatencySamples());
-
-  if(trace && upstreamLatency==0){
-
-   if(gainCount==0){
-
-    for(auto& checkpoint:detectorCheckpoints)checkpoint.age=-1;
-
-   }
-
-   if(detectorCheckpoints[0].age<0 || detectorCheckpoints[0].age>=64){
-
-    detectorCheckpoints[1]=detectorCheckpoints[0];
-
-    detectorCheckpoints[0]={path.dynamics,0};
-
-   }
-
-   for(auto& checkpoint:detectorCheckpoints)if(checkpoint.age>=0)checkpoint.age+=count;
-
-  }
-
-  std::array<float,64> gains;
-
-  path.dynamics.process(b,offset,count,settings,useExternal?&alignedKey:nullptr,detectorHpf,0,trace?gains.data():nullptr);
-
-  if(!outgoing){
-
-   if(!trace || previousDetectorSettings!=settings || previousDetectorHpf!=detectorHpf)gainCount=0;
-
-   if(trace){
-
-    previousDetectorSettings=settings;
-
-    previousDetectorHpf=detectorHpf;
-
-    for(int i=0;i<count;++i){detectorGains[gainWrite]=gains[i];gainWrite=(gainWrite+1)%256;}
-
-    gainCount=std::min(256,gainCount+count);
-
-   }
-
-  }
-
-  blockReduction=juce::jmax(blockReduction,path.dynamics.getReductionDb());
-
-   break;}
-
-   case 4:{
-
-  std::array<std::array<float,NamWrapper::quantum>,2> dry{};
-
-  for(int i=0;i<count;++i){float t=path.trim.getNextValue();for(int c=0;c<channels;++c){dry[(size_t)c][(size_t)i]=b.getSample(c,offset+i);b.setSample(c,offset+i,b.getSample(c,offset+i)*t);}}
-
-  std::array<float,64> amounts{},warms{},wetLevels{},matches{};
-
-  for(int i=0;i<count;++i){amounts[(size_t)i]=path.drive.getNextValue();warms[(size_t)i]=path.warm.getNextValue();wetLevels[(size_t)i]=path.mix.getNextValue()*path.moduleWet[2].getNextValue();matches[(size_t)i]=path.match.getNextValue();}
-
-  const auto end=std::make_reverse_iterator(wetLevels.begin());
-
-  const auto start=std::make_reverse_iterator(wetLevels.begin()+count);
-
-  const int trailingDry=(int)std::distance(start,std::find_if(start,end,[](float wet){return wet>0.0f;}));
-
-  const bool audible=trailingDry<count;
-
-  // A short zero crossing in automation must not suspend the Drive path.
-
-  path.driveDrySamples=audible?trailingDry:juce::jmin(NamWrapper::quantum,path.driveDrySamples+count);
-
-  auto* driveModel=processingModels[2];
-
-  const int modelLatency=driveModel?driveModel->getLatencySamples():0;
-
-  const int firLatency=path.driveStage.getLatencySamples();
-
-  const bool suspend=!audible && ((!driveModel && firLatency==0) || path.driveDrySamples>=NamWrapper::quantum);
-
-  if(!outgoing && suspend)gainCount=0;
-
-  if(!suspend){
-
-   if(path.driveSuspended){
-
-    path.driveStage.resetHistory();
-
-    // Feed the retained NAM state new input while its output is still muted.
-
-    path.driveWarmup=(driveModel?juce::roundToInt(rate*0.05)+2*modelLatency:0)+2*firLatency;
-
-    path.driveResumeWet.setCurrentAndTargetValue(0.0f);
-
-    path.driveSuspended=false;
-
-   }
-
-   if(driveModel)renderSelectedNam(driveModel,2,offset,count);
-
-   path.driveStage.process(b,offset,count,amounts,warms,asymmetric,value("drive_legacy")>0.5f);
-
-  }else if(driveModel || firLatency!=0){
-
-   path.driveSuspended=true;
-
-  }
-
-  const int parallelDelay=firLatency+modelLatency;
-
-  for(int i=0;i<count;++i){auto delayed=path.consoleDryDelay.tick({dry[0][(size_t)i],dry[1][(size_t)i]},parallelDelay);
-
-   float wet=wetLevels[(size_t)i];
-
-   if(wet>0.0f){
-
-    if(path.driveWarmup>0){--path.driveWarmup;wet=0.0f;}
-
-    else{
-
-     path.driveResumeWet.setTargetValue(1.0f);
-
-     wet*=path.driveResumeWet.getNextValue();
+     if(def.kind==NamStageKind::nam)
+      runNamPipelineStage(b,channels,offset,count,def.slot,processingModels[(size_t)def.slot],ctxFor(chunk));
+     else
+      runMainStage(def,chunk);
 
     }
 
    }
 
-   for(int c=0;c<channels;++c)b.setSample(c,offset+i,juce::jmap(wet,delayed[(size_t)c],b.getSample(c,offset+i)*matches[(size_t)i]));
+  }else{
 
-  }
+   uint64_t generation=0;
 
-   upstreamLatency+=parallelDelay;break;}
+   {
+    NamPipelineContext context;
+    context.buffer=&b;
+    context.routeModels=&routeModels;
+    context.channels=channels;
+    context.sliceSamples=n;
 
-   case 5:{
+    std::lock_guard<std::mutex> lock(namPipelineMutex);
+    namPipelineContext=context;
+    namPipelineStages=stageDefs;
+    namPipelineChunkCount=chunkCount;
+    namPipelineStageCount=stageCount;
+    namPipelineCompleted.store(0);
+    generation=++namPipelineGeneration;
+   }
 
-    DryBlock tapeDry{};captureDry(tapeDry,offset,count);
+   namPipelineCv.notify_all();
 
-  const float tapeWet=value("ir_enabled")>0.5f?value("ir_mix")/100:0.f;
+   const uint64_t totalTasks=(uint64_t)chunkCount*(uint64_t)stageCount;
+   int spin=0;
 
-  // Always run the stage: its internal wet ramp (30 ms) crossfades enable/disable
+   while(namPipelineCompleted.load()<totalTasks){
 
-  // transitions and its latency-matched dry delay must keep advancing while
+    bool progressed=false;
 
-  // disabled, otherwise resuming clicks (live finding, Dec 2026). The FIR
+    for(int chunk=0;chunk<chunkCount;++chunk){
 
-  // itself is still skipped inside IRStage once wet has settled to zero.
+     for(int s=0;s<stageCount;++s){
 
-  if(routeIR)routeIR->process(b,offset,count,tapeWet,value("ir_gain"));
+      const auto& def=stageDefs[(size_t)s];
 
-  // Shadow IR is not rendered in lockstep either (see processNam note):
+      if(def.worker!=-1)continue;
 
-  // after a bank swap it fills during warmup while the outgoing route plays.
+      if(!namTaskReady(chunk,s,def,generation))continue;
 
-  processNam(processingModels[3],3,3,offset,count);
+      namTaskStarted[(size_t)chunk*(size_t)namPipelineMaxStages+(size_t)s].store(generation);
 
-  blendModule(tapeDry,path.tapeDryDelay,(routeIR?routeIR->latency():0)+(processingModels[3]?processingModels[3]->getLatencySamples():0),3,3,offset,count);   upstreamLatency+=(routeIR?routeIR->latency():0)+(processingModels[3]?processingModels[3]->getLatencySamples():0);break;}
+      runMainStage(def,chunk);
 
-  }
+      namTaskDone[(size_t)chunk*(size_t)namPipelineMaxStages+(size_t)s].store(generation);
 
-   if(!outgoing && hardwarePosition==section+7){
+      namPipelineCompleted.fetch_add(1);
 
-    processHardware(full,b,offset,count,hardwareEnabled,hardwareMode);
+      progressed=true;
 
-    if(hardwareEnabled)upstreamLatency+=effectiveHardwareLatency;
+     }
+
+     if(namPipelineCompleted.load()>=totalTasks)break;
+
+    }
+
+    if(namPipelineCompleted.load()<totalTasks&&!progressed)namPipelineSpinPause(spin);
 
    }
 
   }
-
-  if(!outgoing && hardwarePosition==0)processHardware(full,b,offset,count,hardwareEnabled,hardwareMode);
-
- }
 
  };
 

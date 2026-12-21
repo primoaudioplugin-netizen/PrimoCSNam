@@ -90,10 +90,22 @@ target_sources(PrimoCSNam
 
 option(PRIMO_DEMO_BUILD "Build Demo edition" OFF)
 
+# Tone3000 OAuth device flow uses a *public* client ID (no secret involved);
+# embedding it lets the distributed build sign in out of the box. The
+# PRIMOCSNAM_TONE3000_CLIENT_ID environment variable still overrides it at
+# runtime. Never configure a t3k_cs_... client secret here.
+set(PRIMO_TONE3000_CLIENT_ID "t3k_pub_AE39NBxqHQo7xyQW1jLoT5izVe8ATpq_" CACHE STRING
+    "Tone3000 public OAuth client ID for the device-authorization flow (empty disables Tone3000 sign-in)")
+if(PRIMO_TONE3000_CLIENT_ID MATCHES "^t3k_cs_")
+    message(FATAL_ERROR "PRIMO_TONE3000_CLIENT_ID looks like a Tone3000 client secret (t3k_cs_...). "
+                        "Only the public client ID (t3k_pub_...) may be embedded in a build.")
+endif()
+
 target_compile_definitions(PrimoCSNam
     PUBLIC
         $<$<PLATFORM_ID:Windows>:JUCE_ASIO=1>
         PRIMO_DEMO_BUILD=$<BOOL:${PRIMO_DEMO_BUILD}>
+        PRIMO_TONE3000_CLIENT_ID="${PRIMO_TONE3000_CLIENT_ID}"
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
         JUCE_VST3_CAN_REPLACE_VST2=0

@@ -11,6 +11,16 @@ NAM EQ → Dynamics → Drive/Amp + NAM Drive → IR → NAM Tape → hardware i
 (position selectable, see below) → Output level and meters. NAM/IR latencies,
 resampling/oversampling and the hardware insert all report to host PDC.
 
+When at least two NAM models are loaded and blocks span at least four
+64-sample chunks, the four NAM slots render through a chunk pipeline (one
+worker thread per slot, dataflow-scheduled against the audio thread's stages)
+with output bit-identical to sequential rendering; previews, ping and
+section-order transitions always use the sequential path. Set
+`PRIMOCSNAM_DISABLE_NAM_PIPELINE=1` to force sequential rendering. Tone3000
+sign-in uses a public OAuth client ID embedded at build time
+(`PRIMO_TONE3000_CLIENT_ID` CMake variable, defaulting to the PrimoCSNam
+public ID); `PRIMOCSNAM_TONE3000_CLIENT_ID` overrides it at runtime.
+
 ## Build (Windows)
 
 Requirements: Windows 10/11 x64, Visual Studio 2022/2026 (MSVC), CMake ≥ 3.22.
@@ -68,9 +78,16 @@ upgrade and run the `hardware_routing` tests before releasing.
   Main-only bus behaviour is covered by the `hardware_routing` suite and the
   pluginval bus tests.
 - Linux/macOS builds are covered by GitHub Actions jobs (build + tests +
-  pluginval in `.github/workflows/build.yml`); they have not run yet because
-  no remote is configured. WSL is not installed on the development machine,
-  so there is no local Linux build yet.
+  pluginval in `.github/workflows/build.yml`, also runnable manually via
+  `workflow_dispatch`); they have not run yet because no remote is
+  configured. WSL is not installed on the development machine, so there is
+  no local Linux build yet. The Standalone selects Direct2D (Windows) /
+  CoreGraphics (macOS) peer renderers and the editor attaches an OpenGL
+  context on Linux; JUCE 9 exposes no Metal peer engine on macOS.
+- Tone3000: the public client ID is embedded by default (see above), so the
+  device-flow login is available without environment setup. A live
+  end-to-end login still needs a real Tone3000 account to verify; the
+  protocol, collections and download paths are covered by simulated tests.
 - Code signing: the Windows pipeline (`Installer/sign-windows.ps1`) is tested
   locally with a self-signed certificate (signature + timestamp OK, chain
   untrusted by design); trusted distribution needs an OV/EV certificate.

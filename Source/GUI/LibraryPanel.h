@@ -446,7 +446,7 @@ private:
 
   if(clientId.isEmpty()){
 
-   cloudAccount.setText("Sign-in not configured. This build requires the Tone3000 public client ID.",juce::dontSendNotification);
+   cloudAccount.setText("Sign-in not configured in this build. Set PRIMOCSNAM_TONE3000_CLIENT_ID or rebuild with -DPRIMO_TONE3000_CLIENT_ID=<public id>.",juce::dontSendNotification);
 
    return;
 
@@ -794,15 +794,15 @@ private:
 
  const juce::String clientId=[]{
 
-  if(const auto* value=std::getenv("PRIMOCSNAM_TONE3000_CLIENT_ID")){
+  const char* environmentValue=std::getenv("PRIMOCSNAM_TONE3000_CLIENT_ID");
 
-   auto id=juce::String(value).trim();
+#if defined(PRIMO_TONE3000_CLIENT_ID)
+  constexpr const char* bakedValue=PRIMO_TONE3000_CLIENT_ID;
+#else
+  constexpr const char* bakedValue="";
+#endif
 
-   if(id.length()<=256 && !id.startsWith("t3k_cs_"))return id;
-
-  }
-
-  return juce::String{};
+  return primo::tone::resolveClientId(environmentValue?environmentValue:"",bakedValue);
 
  }();
 

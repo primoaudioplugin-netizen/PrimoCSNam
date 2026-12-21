@@ -196,6 +196,40 @@ int main(int argc,char** argv){
    countNew=false;auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
    require(newCount==0 && heapCount==0,"heap allocation during steady DSP");
    std::cout<<"BENCH: four stereo LSTM slots, 512000 frames at 48000 Hz, "<<seconds<<" s elapsed, "<<100*seconds/(512000.0/48000)<<"% of realtime; C++ new="<<newCount<<" CRT heap="<<heapCount<<"\n";
+   // Chunk-pipeline equivalence: pipelined rendering must be bit-identical
+   // to the sequential renderer with the same models, parameters and order.
+   {
+     auto sequential=std::make_unique<PrimoPreNamAudioProcessor>();auto pipelined=std::make_unique<PrimoPreNamAudioProcessor>(); 
+    sequential->setNamPipelineEnabledForTests(false);
+    for(auto* proc:{sequential.get(),pipelined.get()}){
+      proc->prepareToPlay(48000,512); 
+     for(int slot=0;slot<4;++slot)require(proc->loadModel(slot,juce::File(juce::String(argv[1]))).isEmpty(),"pipeline equivalence model load");
+     param(*proc,"drive_amount",40.f);
+     param(*proc,"dyn_enabled",1.f);
+     param(*proc,"dyn_threshold",-20.f);
+     param(*proc,"carver_dynamic",50.f);
+     param(*proc,"lowGain",3.f);
+     param(*proc,"highGain",-2.f);
+      require(proc->setSectionOrder({2,0,4,1,5,3}),"pipeline equivalence section order"); 
+    }
+    juce::AudioBuffer<float> inA(2,512),inB(2,512),outA(2,512),outB(2,512);
+    unsigned int lcg=0x1234567u;
+    auto noise=[&]{lcg=lcg*1664525u+1013904223u;return (float)((lcg>>9)&0x3fff)/16384.f*0.4f-0.2f;};
+    double maxDiff=0;
+    for(int k=0;k<60;++k){
+     inA.clear();inB.clear();
+     for(int i=0;i<512;++i){const float left=noise(),right=noise();inA.setSample(0,i,left);inA.setSample(1,i,right);inB.setSample(0,i,left);inB.setSample(1,i,right);}
+     outA.makeCopyOf(inA);outB.makeCopyOf(inB);
+      sequential->processBlock(outA,midi); 
+     pipelined->processBlock(outB,midi); 
+     for(int c=0;c<2;++c)for(int i=0;i<512;++i){const double diff=std::abs((double)outA.getSample(c,i)-(double)outB.getSample(c,i));if(diff>maxDiff)maxDiff=diff;}
+    }
+    require(maxDiff==0.0,"chunk pipeline output differs from sequential rendering");
+    const bool engaged=pipelined->lastBlockUsedNamPipelineForTests();
+    std::cout<<"PASS: chunk-pipeline NAM rendering bit-identical to sequential ("<<(engaged?"engaged":"not engaged")<<", max diff "<<maxDiff<<")\n";
+    if(pipelined->namPipelineWorkersAvailableForTests())
+     require(engaged,"chunk pipeline never engaged with four NAM slots and 512-sample blocks");
+   }
   }
   {
    std::array<float,PrimoPreNamAudioProcessor::golaySize> a{},b{};

@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+- NAM chunk pipeline: the four NAM slots now render through a dataflow
+  pipeline over 64-sample chunks — one dedicated worker thread per slot runs
+  that slot's stage for chunk _c_ while the audio thread advances chunk
+  _c+1_ through the stages it owns (PRE gain/blends, filters, EQ, dynamics,
+  drive, IR). Stage dependencies (previous stage, previous chunk, plus
+  explicit cross-chunk edges for the smoother/blend state) preserve the
+  sequential semantics exactly: output is bit-identical to the sequential
+  renderer (covered by a dedicated equivalence test in `processor`).
+  Activation is per block and conservative: at least two NAM models loaded,
+  at least four chunks, four hardware threads available, and no preview,
+  ping, section-order transition or parallel-route warmup in progress;
+  otherwise rendering stays sequential. Workers and scratch are created in
+  `prepareToPlay` (never on the audio thread) and steady-state DSP remains
+  allocation-free. Set `PRIMOCSNAM_DISABLE_NAM_PIPELINE=1` to force the
+  sequential renderer.
+- Tone3000 sign-in now works out of the box in distributed builds: the
+  *public* OAuth client ID is embedded at build time via the
+  `PRIMO_TONE3000_CLIENT_ID` CMake cache variable (a `t3k_cs_...` secret is
+  rejected at configure time), and the `PRIMOCSNAM_TONE3000_CLIENT_ID`
+  environment variable still overrides it at runtime. Resolution logic
+  (`primo::tone::resolveClientId`) is unit-tested.
+- Standalone renderer selection is now platform-aware: Direct2D on Windows,
+  CoreGraphics on macOS (JUCE 9 exposes no Metal peer engine; CoreGraphics
+  is the accelerated path), editor OpenGL context on Linux. CI gains a
+  `workflow_dispatch` trigger and explicit pinned JUCE checkouts plus
+  `libxext-dev` on the Linux/macOS jobs.
+- Removed the dead Standalone I/O dialog plumbing (`openStandaloneIO` was
+  never invoked since the INSERT panel replaced the I/O button) and the
+  stale I/O pair in the `--check-window` diagnostic, whose dialog
+  verification now runs on a later message-loop turn instead of racing
+  asynchronous dialog creation.
 - REAPER headless verification: Lua-driven project load of the release VST3
   and `-peaktest` offline render (output peak reported, clean exit).
 - Windows Authenticode signing script (`Installer/sign-windows.ps1`), locally

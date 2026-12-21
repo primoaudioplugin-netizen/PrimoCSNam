@@ -313,6 +313,12 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
  require(pollState(reply(400,R"({"error":"expired_token"})"))==PollState::expired,"Tone3000 expired");
  require(pollState(reply(400,R"({"error":"access_denied"})"))==PollState::denied,"Tone3000 denied");
  require(pollState(reply(200,R"({"access_token":"sample","expires_in":60})"))==PollState::success,"Tone3000 token");
+ require(resolveClientId(" env-pub ","baked-pub")=="env-pub","Tone3000 env client id precedence");
+ require(resolveClientId("","baked-pub")=="baked-pub","Tone3000 baked client id fallback");
+ require(resolveClientId("t3k_cs_secret","baked-pub")=="baked-pub","Tone3000 secret env rejected");
+ require(resolveClientId("t3k_cs_secret","t3k_cs_also").isEmpty(),"Tone3000 secrets rejected");
+ require(resolveClientId("","").isEmpty(),"Tone3000 client id empty");
+ require(!isPublicClientId(juce::String::repeatedString("a",257)),"Tone3000 oversized client id rejected");
  require(libraryUrl(0,2).toString(true).endsWith("favorited?page=2&page_size=20"),"Tone3000 favorites");
  require(libraryUrl(1,1).toString(true).contains("/created?"),"Tone3000 created");
  require(libraryUrl(2,1).toString(true).contains("/downloaded?"),"Tone3000 downloaded");
@@ -390,7 +396,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
   audition.finishModelPreview(early,true);
   waitFor([&]{return audition.getModelInfo(0).path==cloudFixture.getFullPathName();});
   process();
-  require(std::abs(audio.getSample(0,0)-last-increment)<1e-6f,"early confirm changed the ramp slope");
+    require(std::abs(audio.getSample(0,0)-last-increment)<1e-6f,"early confirm changed the ramp slope");
   for(int i=0;i<8;++i)process();
   require(std::abs(audio.getSample(0,63)-during)<1e-5f,"early confirm did not reach the audition level");
   std::cout<<"NAM audition boundary step FS: enter="<<enter<<" cancel="<<exit<<" commit="<<commit<<"\n";

@@ -1,6 +1,6 @@
 name: build
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
   windows:
@@ -40,17 +40,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install JUCE dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libcairo2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev cmake g++ ninja-build
-
       - name: Checkout JUCE 9.0.4 (pinned)
         uses: actions/checkout@v4
         with:
           repository: juce-framework/JUCE
           ref: 3fb5cbc0340758596dac39f7c8de47d562b4896e
           path: JUCE
+
+      - name: Install JUCE dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libcairo2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev cmake g++ ninja-build
 
       - name: Configure
         run: cmake -S . -B out/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
