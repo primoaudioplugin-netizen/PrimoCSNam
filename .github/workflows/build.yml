@@ -78,10 +78,7 @@ jobs:
           unzip -o pluginval.zip -d pluginvalutil
           chmod +x pluginvalutil/pluginval
           VST=$(find out/linux -name 'PrimoCSNam.vst3' -type d | head -1)
-          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
-          pid=$!
-          for i in $(seq 1 60); do grep -q SUCCESS pluginval.log && break; kill -0 $pid 2>/dev/null || break; sleep 10; done
-          kill $pid 2>/dev/null; wait $pid 2>/dev/null
+          xvfb-run -a timeout 600 ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 || true
           tail -n 5 pluginval.log
           grep -q SUCCESS pluginval.log
 
