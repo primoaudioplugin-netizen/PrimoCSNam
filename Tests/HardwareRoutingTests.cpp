@@ -70,7 +70,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;std::cerr<<"
   layout.inputBuses.set(1,juce::AudioChannelSet::quadraphonic());
   require(guarded.isBusesLayoutSupported(layout),"REAPER guarded return layout refused");std::cerr<<"DBG guarded-block\n"<<std::flush;
  }
- {ReaperRouting bridge;require(!bridge.getPorts().available,"unknown host shows physical ports");bridge.setIHostApplication(&app);require(app.references==2,"host interface not retained");auto ports=bridge.getPorts();require(ports.available&&ports.inputs.size()==8&&ports.outputs[2].contains("Interface output 3"),"real channel name enumeration failed");
+ {std::cerr<<"DBG after-guarded-scope\n"<<std::flush;ReaperRouting bridge;std::cerr<<"DBG bridge-ctor\n"<<std::flush;require(!bridge.getPorts().available,"unknown host shows physical ports");bridge.setIHostApplication(&app);std::cerr<<"DBG bridge-set-host\n"<<std::flush;require(app.references==2,"host interface not retained");auto ports=bridge.getPorts();std::cerr<<"DBG bridge-ports1\n"<<std::flush;require(ports.available&&ports.inputs.size()==8&&ports.outputs[2].contains("Interface output 3"),"real channel name enumeration failed");
   mock.inputCount=1;mock.outputCount=2;auto smallPorts=bridge.getPorts();require(smallPorts.available&&smallPorts.inputs.size()==1&&smallPorts.outputs.size()==2,"small interface channel enumeration failed");
   mock.inputCount=32;mock.outputCount=64;auto large=bridge.getPorts();require(large.inputs.size()==32&&large.outputs.size()==64,"large interface channel enumeration failed");mock.inputCount=8;mock.outputCount=8;
   ReaperRouting::Selection s;s.sendLeft=2;s.sendRight=6;s.returnLeft=4;s.returnRight=7;juce::String owner;
