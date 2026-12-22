@@ -30,6 +30,17 @@ public:
   addAndMakeVisible(position);
   positionAttachment=std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.apvts,"hw_position",position);
   positionLabel.setText("HARDWARE POSITION",juce::dontSendNotification);addAndMakeVisible(positionLabel);
+   // Manual fallback for hosts that do not enumerate physical ports (any
+   // non-REAPER DAW): route the auxiliary buses in the DAW itself, then
+   // select Mono/Stereo here and enable the insert. In REAPER the automatic
+   // routing above owns hw_routing, so these controls stay hidden there.
+   manualRoutingLabel.setText("Manual routing (DAW aux buses):",juce::dontSendNotification);addAndMakeVisible(manualRoutingLabel);
+   manualRouting.setComponentID("hw-manual-routing");manualRouting.addItem("Off",1);manualRouting.addItem("Mono",2);manualRouting.addItem("Stereo",3);addAndMakeVisible(manualRouting);
+   manualRoutingAttachment=std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.apvts,"hw_routing",manualRouting);
+   manualInsert.setComponentID("hw-manual-insert");addAndMakeVisible(manualInsert);
+   manualInsertAttachment=std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.apvts,"hw_insert",manualInsert);
+   confirmCalibration.setComponentID("hw-confirm-calibration");addAndMakeVisible(confirmCalibration);
+   confirmCalibration.onClick=[this]{processor.confirmHardwareCalibration();message.setText(processor.getStatus(),juce::dontSendNotification);repaint();};
   manualLabel.setText("Additional Delay Compensation:",juce::dontSendNotification);
   manualValue.setTitle("Manual hardware delay");
   manualValue.setInputRestrictions(12,"0123456789.,");
@@ -124,6 +135,8 @@ public:
   labels[3].setBounds(256,332,130,34);channels[3].setBounds(394,332,430,34);
   positionLabel.setBounds(240,416,150,34);position.setBounds(394,416,430,34);
   manualLabel.setBounds(240,590,300,36);manualValue.setBounds(548,590,110,36);
+   manualRoutingLabel.setBounds(240,452,150,24);manualRouting.setBounds(394,452,180,24);manualInsert.setBounds(590,452,230,24);
+   confirmCalibration.setBounds(768,590,124,36);
   ping.setBounds(902,590,150,36);
  }
  void mouseDown(const juce::MouseEvent& e) override{
@@ -151,18 +164,35 @@ private:
   const auto result=processor.setManualHardwareDelay(text.getDoubleValue(),false);
   message.setText(result.wasOk()?processor.getStatus():result.getErrorMessage(),juce::dontSendNotification);
  }
- void timerCallback() override {repaint();ping.setButtonText(processor.isPingInProgress()?"Cancel Ping":"Ping detect");const auto status=processor.getStatus();if(status!=lastStatus){lastStatus=status;message.setText(status,juce::dontSendNotification);}}
+ void timerCallback() override {
+   repaint();ping.setButtonText(processor.isPingInProgress()?"Cancel Ping":"Ping detect");const auto status=processor.getStatus();if(status!=lastStatus){lastStatus=status;message.setText(status,juce::dontSendNotification);}
+   // Ports can become available after the panel opens (REAPER device/track
+   // context ready later): refresh only on an actual change so we never
+   // clobber an in-progress selection or a status message.
+   const auto currentPorts=processor.getHardwarePorts();
+   if(currentPorts.available!=ports.available||currentPorts.detail!=ports.detail)refreshPorts();
+   const bool manualMode=!ports.available;
+   manualRoutingLabel.setVisible(manualMode);manualRouting.setVisible(manualMode);manualInsert.setVisible(manualMode);
+   manualRouting.setEnabled(manualMode);
+   manualInsert.setEnabled(manualMode&&processor.isHardwareBusesReady());
+   confirmCalibration.setVisible(processor.needsHardwareConfirmation());
+   confirmCalibration.setEnabled(processor.isHardwareBusesReady());
+  }
  juce::String lastStatus;
- void refreshPorts(){ports=processor.getHardwarePorts();device.setText(ports.device.isEmpty()?ports.detail:ports.device,juce::dontSendNotification);auto s=processor.getHardwareSelection();int selected[]={s.sendLeft,s.sendRight,s.returnLeft,s.returnRight};
-  for(size_t i=0;i<channels.size();++i){channels[i].clear();channels[i].addItemList(i<2?ports.outputs:ports.inputs,1);channels[i].setSelectedId(selected[i]+1,juce::dontSendNotification);channels[i].setTextWhenNothingSelected(ports.available?"Choose channel":"Physical ports unavailable in this host");channels[i].setEnabled(ports.available);}
+ void refreshPorts(){ports=processor.getHardwarePorts();const bool standalone=processor.wrapperType==juce::AudioProcessor::wrapperType_Standalone;device.setText(standalone?"Standalone: hardware insert needs a DAW with auxiliary buses; physical ports cannot be enumerated here.":ports.device.isEmpty()?ports.detail:ports.device,juce::dontSendNotification);auto s=processor.getHardwareSelection();int selected[]={s.sendLeft,s.sendRight,s.returnLeft,s.returnRight};
+  for(size_t i=0;i<channels.size();++i){channels[i].clear();channels[i].addItemList(i<2?ports.outputs:ports.inputs,1);channels[i].setSelectedId(selected[i]+1,juce::dontSendNotification);channels[i].setTextWhenNothingSelected(ports.available?"Choose channel":standalone?"Unavailable in Standalone (needs DAW aux buses)":"Physical ports unavailable in this host");channels[i].setEnabled(ports.available);}
   message.setText(ports.detail,juce::dontSendNotification);
  }
  PrimoPreNamAudioProcessor& processor;ReaperRouting::Ports ports;
- juce::Label title,device,message,sendLabel,returnLabel,positionLabel,manualLabel;std::array<juce::Label,4> labels;std::array<juce::ComboBox,4> channels;
+ juce::Label title,device,message,sendLabel,returnLabel,positionLabel,manualLabel,manualRoutingLabel;std::array<juce::Label,4> labels;std::array<juce::ComboBox,4> channels;
+ juce::ComboBox manualRouting;
+ juce::ToggleButton manualInsert{"Hardware Insert"};
+ juce::TextButton confirmCalibration{"Confirm calibration"};
  juce::Slider send,returnGain;
  juce::ComboBox position;
  juce::TextEditor manualValue;
  juce::TextButton ping{"Ping detect"};
- std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> positionAttachment;
+ std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> positionAttachment,manualRoutingAttachment;
+ std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> manualInsertAttachment;
  std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> sendAttachment,returnAttachment;
 };

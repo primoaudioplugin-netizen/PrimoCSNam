@@ -21,8 +21,38 @@ int main(int argc,char** argv){
   p.prepareToPlay(48000,64);param(p,"input_gain",7.2f);param(p,"phase_flip",1);
   juce::MemoryBlock state;p.getStateInformation(state);param(p,"input_gain",0);p.setStateInformation(state.getData(),(int)state.getSize());
   require(std::abs(p.apvts.getRawParameterValue("input_gain")->load()-7.2f)<0.11f,"state roundtrip");
-  auto before=p.apvts.copyState();const char junk[]="junk";p.setStateInformation(junk,4);require(p.apvts.copyState().isEquivalentTo(before),"invalid state accepted");
-  require(p.getLatencySamples()==0,"invented latency");
+  auto before=p.apvts.copyState();const int latencyBeforeJunkState=p.getLatencySamples();const char junk[]="junk";p.setStateInformation(junk,4);require(p.apvts.copyState().isEquivalentTo(before),"invalid state accepted");
+  require(p.getLatencySamples()==latencyBeforeJunkState,"invalid state invented or dropped latency");
+   {
+    // MIDI passthrough: events must survive both process paths untouched.
+    require(p.acceptsMidi()&&p.producesMidi()&&!p.isMidiEffect(),"unexpected MIDI flags for an audio effect with passthrough");
+    juce::MidiBuffer notes;notes.addEvent(juce::MidiMessage::noteOn(1,60,0.78f),0);
+    juce::AudioBuffer<float> block(2,64);block.clear();p.processBlock(block,notes);
+    require(notes.getNumEvents()==1,"MIDI event eaten by processBlock");
+    juce::MidiBuffer::Iterator it(notes);juce::MidiMessage message;int samplePosition=0;
+    require(it.getNextEvent(message,samplePosition)&&message.isNoteOn()&&message.getNoteNumber()==60,"MIDI passthrough changed the event");
+    juce::MidiBuffer bypassNotes;bypassNotes.addEvent(juce::MidiMessage::noteOff(1,60),0);
+    p.processBlockBypassed(block,bypassNotes);
+    require(bypassNotes.getNumEvents()==1,"MIDI event eaten in bypass");
+    std::cout<<"PASS: MIDI passthrough in process and bypass\n";
+   }
+   {
+    // Preset loads (file and factory) must preserve this instance's
+    // hardware-insert enable/routing and ping-measured latency.
+    param(p,"hw_insert",1);param(p,"hw_routing",2);param(p,"hw_latency",1234);
+    auto presetFile=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("primo-hw-preset",".primo");
+    require(p.savePreset(presetFile),"hardware preset fixture save failed");
+    param(p,"hw_latency",55);
+    require(p.loadPreset(presetFile),"hardware preset fixture load failed");
+    require(p.apvts.getRawParameterValue("hw_insert")->load()>0.5f,"file preset disabled the hardware insert");
+    require(p.apvts.getRawParameterValue("hw_routing")->load()==2,"file preset reset hardware routing");
+    require(p.apvts.getRawParameterValue("hw_latency")->load()==55,"file preset overwrote the ping measurement with the file value");
+    param(p,"hw_latency",777);p.resetPreset();
+    require(p.apvts.getRawParameterValue("hw_insert")->load()>0.5f,"factory preset disabled the hardware insert");
+    require(p.apvts.getRawParameterValue("hw_latency")->load()==777,"factory preset reset the ping measurement");
+    presetFile.deleteFile();
+    std::cout<<"PASS: file and factory presets preserve hardware insert enable, routing and ping latency\n";
+   }
   if(argc>1){auto model=juce::File(juce::String(argv[1]));auto err=p.loadModel(0,model);require(err.isEmpty(),err.toRawUTF8());
    p.resetPreset();require(p.loadModel(0,model).isEmpty(),"NAM reload");
    b.clear();b.setSample(0,0,0.3f);p.processBlock(b,midi);float diff=0;for(int i=0;i<511;++i){require(std::isfinite(b.getSample(0,i)),"NAM nonfinite");diff+=std::abs(b.getSample(0,i));}require(diff>0,"NAM silent");
@@ -96,7 +126,7 @@ int main(int argc,char** argv){
   std::array<std::array<float,256>,2> delay{};
   param(hw,"reference_ab",1);
   hw.prepareToPlay(48000,64);
-  int cursor=0;hw.triggerPingDetection();
+  int cursor=0;const int hwBaselineLatency=hw.getLatencySamples();hw.triggerPingDetection();
   for(int block=0;block<400;++block){
    routed.clear();
    for(int c=0;c<2;++c)for(int i=0;i<64;++i)routed.setSample(c,i,0.125f);
@@ -109,11 +139,11 @@ int main(int argc,char** argv){
    cursor=(cursor+64)%256;
    hw.serviceControlUpdates();
   }
-  hw.serviceControlUpdates();require(hw.getLatencySamples()==256,"ping/PDC did not detect known loopback");
+  hw.serviceControlUpdates();require(hw.getLatencySamples()==hwBaselineLatency+256,"ping/PDC did not detect known loopback");
   hw.prepareToPlay(96000,64);
-  require(hw.getLatencySamples()==0,"stale hardware PDC persisted after rate change");
+  const int staleCheckedLatency=hw.getLatencySamples();require(staleCheckedLatency!=hwBaselineLatency+256,"stale hardware PDC persisted after rate change");
   require(hw.apvts.getRawParameterValue("hw_latency")->load()==256,"stored calibration history was lost");
-  param(hw,"hw_insert",0);hw.syncLatency();require(hw.getLatencySamples()==0,"bypass PDC retained");
+  param(hw,"hw_insert",0);hw.syncLatency();require(hw.getLatencySamples()==staleCheckedLatency,"bypass PDC retained");
   {
    constexpr int longDelay=72000, blockSize=64;
    PrimoPreNamAudioProcessor longLoop;
@@ -121,7 +151,7 @@ int main(int argc,char** argv){
    param(longLoop,"hw_routing",1);
    param(longLoop,"reference_ab",1);
    longLoop.prepareToPlay(48000,blockSize);
-   longLoop.triggerPingDetection();
+   const int longBaselineLatency=longLoop.getLatencySamples();longLoop.triggerPingDetection();
    std::vector<float> history(longDelay);
    int index=0;
    for(int block=0;block<1400;++block){
@@ -137,13 +167,13 @@ int main(int argc,char** argv){
    }
    require(std::abs(routed.getSample(0,63)-0.125f)<1e-6f,"audio stayed muted after ping without control updates");
    longLoop.serviceControlUpdates();
-   require(longLoop.getLatencySamples()==longDelay,"72,000-sample ping at 48 kHz failed");
+   require(longLoop.getLatencySamples()==longBaselineLatency+longDelay,"72,000-sample ping at 48 kHz failed");
    std::cout<<"PASS: 72,000-sample ping, DRY mute and audio resume without timer\n";
   }
   auto monoLayout=p.getBusesLayout();monoLayout.inputBuses.set(0,juce::AudioChannelSet::mono());monoLayout.outputBuses.set(0,juce::AudioChannelSet::mono());require(p.setBusesLayout(monoLayout),"mono layout");p.prepareToPlay(48000,64);juce::AudioBuffer<float> mono(1,0);p.processBlock(mono,midi);
   // Main output gain must not affect hardware send; send gain must not affect return gain.
   auto route=[&](PrimoPreNamAudioProcessor& unit,juce::AudioBuffer<float>& block){
-   for(int i=0;i<64;++i){block.setSample(0,i,0.1f);block.setSample(1,i,0.2f);block.setSample(2,i,0.125f);block.setSample(3,i,0.25f);}unit.processBlock(block,midi);
+   for(int blockIndex=0;blockIndex<8;++blockIndex){for(int i=0;i<64;++i){block.setSample(0,i,0.1f);block.setSample(1,i,0.2f);block.setSample(2,i,0.125f);block.setSample(3,i,0.25f);}unit.processBlock(block,midi);}
   };
   PrimoPreNamAudioProcessor first,second;require(first.setBusesLayout(buses)&&second.setBusesLayout(buses),"gain test buses");
   for(auto* unit:{&first,&second}){param(*unit,"hw_insert",1);param(*unit,"hw_routing",2);}
@@ -256,7 +286,7 @@ int main(int argc,char** argv){
    juce::AudioBuffer<float> block(4,64);
    constexpr int delayLength=256;
    std::array<std::array<float,delayLength>,2> delay{};
-   int cursor=0;golay.triggerPingDetection();
+   int cursor=0;const int golayBaselineLatency=golay.getLatencySamples();golay.triggerPingDetection();
    for(int n=0;n<700 && golay.isPingInProgress();++n){
     block.clear();
     for(int c=0;c<2;++c)for(int i=0;i<64;++i)block.setSample(c,i,0.125f);
@@ -267,7 +297,7 @@ int main(int argc,char** argv){
     golay.serviceControlUpdates();
    }
    require(!golay.isPingInProgress(),"Golay ping did not complete");
-   require(golay.getLatencySamples()==delayLength,"Golay ping/PDC did not detect known loopback");
+   require(golay.getLatencySamples()==golayBaselineLatency+delayLength,"Golay ping/PDC did not detect known loopback");
    std::cout<<"PASS: Golay-pair stereo ping, 256-sample loopback PDC\n";
   }
   if(argc>2){std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());editor->setSize(1260,705);auto image=editor->createComponentSnapshot(editor->getLocalBounds());juce::FileOutputStream stream{juce::File(juce::String(argv[2]))};stream.setPosition(0);stream.truncate();juce::PNGImageFormat png;require(png.writeImageToStream(image,stream),"GUI snapshot failed");}

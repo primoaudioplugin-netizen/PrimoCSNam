@@ -316,13 +316,29 @@ private:
 
  void timerCallback() override{
 
-  if(!accessToken.isEmpty() && cloudNow()>=tokenDeadline){
+  if(!accessToken.isEmpty()){
 
-   clearCloudSession();
+   const double now=cloudNow();
 
-   cloudAccount.setText("Session expired. Sign in again.",juce::dontSendNotification);
+   // Renew proactively shortly before expiry (120 s, or 10% of short
+   // lifetimes) when the server issued a refresh token, so a search
+   // session is not dropped mid-work at the one-hour cliff. On any
+   // refresh failure we fall through to the previous expiry behaviour.
+   const double lead=tokenLifetime>0?juce::jmin(120.0,tokenLifetime*0.1):120.0;
 
-   refreshCloudAccount();
+   if(!cloudBusy && !cloudRefreshInFlight && !cloudRefreshToken.isEmpty() && now>=tokenDeadline-lead)
+
+    refreshCloudSession();
+
+   else if(now>=tokenDeadline){
+
+    clearCloudSession();
+
+    cloudAccount.setText("Session expired. Sign in again.",juce::dontSendNotification);
+
+    refreshCloudAccount();
+
+   }
 
   }
 
@@ -424,7 +440,7 @@ private:
 
  void clearCloudSession(){
 
-  ++cloudTicket;cloudBusy=false;device={};accessToken.clear();
+  ++cloudTicket;cloudBusy=false;device={};accessToken.clear();cloudRefreshToken.clear();tokenLifetime=0;cloudRefreshInFlight=false;
 
   cloudTones.clear();cloudResults.clear(juce::dontSendNotification);
 
@@ -488,7 +504,13 @@ private:
 
      accessToken=reply.body["access_token"].toString();
 
-     tokenDeadline=cloudNow()+static_cast<int>(reply.body["expires_in"]);
+     tokenLifetime=static_cast<int>(reply.body["expires_in"]);
+
+     tokenDeadline=cloudNow()+tokenLifetime;
+
+     // Captured only when the server issues one; empty otherwise, in
+     // which case the session still expires at tokenDeadline as before.
+     cloudRefreshToken=primo::tone::refreshToken(reply);
 
      device={};
 
@@ -519,6 +541,45 @@ private:
   });
 
  }
+
+ void refreshCloudSession(){
+
+   if(cloudRefreshToken.isEmpty()||cloudRefreshInFlight||clientId.isEmpty())return;
+
+   cloudRefreshInFlight=true;
+
+   cloudRequest(primo::tone::refreshUrl(clientId,cloudRefreshToken),{},true,[this](auto reply){
+
+    cloudRefreshInFlight=false;
+
+    if(primo::tone::pollState(reply)==primo::tone::PollState::success){
+
+     accessToken=reply.body["access_token"].toString();
+
+     tokenLifetime=static_cast<int>(reply.body["expires_in"]);
+
+     tokenDeadline=cloudNow()+tokenLifetime;
+
+     // Rotate when the server issues a replacement refresh token; keep
+     // the current one when it does not.
+     if(const auto rotated=primo::tone::refreshToken(reply);rotated.isNotEmpty())
+      cloudRefreshToken=rotated;
+
+     cloudAccount.setText("Tone3000 session renewed.",juce::dontSendNotification);
+
+     return;
+
+    }
+
+    clearCloudSession();
+
+    cloudAccount.setText("Session expired. Sign in again.",juce::dontSendNotification);
+
+    refreshCloudAccount();
+
+   });
+
+  }
 
  void loadCloudLibrary(int page,bool applyFilters=false){
 
@@ -808,7 +869,11 @@ private:
 
  primo::tone::DeviceCode device;
 
- juce::String accessToken;
+ juce::String accessToken,cloudRefreshToken;
+
+ double tokenLifetime=0;
+
+ bool cloudRefreshInFlight=false;
 
  std::vector<primo::tone::Tone> cloudTones;
 

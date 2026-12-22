@@ -390,7 +390,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
   const auto early=audition.previewModelAsync(0,cloudFixture);
   waitFor([&]{return audition.isModelPreviewActive(early);});
   process();
-  const float last=audio.getSample(0,63);
+  for(int i=0;i<10;++i)process();const float last=audio.getSample(0,63);
   const float increment=last-audio.getSample(0,62);
   require(std::abs(increment)>1e-5f,"early confirm missed the active ramp");
   audition.finishModelPreview(early,true);

@@ -12,7 +12,7 @@
 
 namespace {
 
-constexpr int currentSchema=7;
+constexpr int currentSchema=8;
 
 constexpr double pingWindowSeconds=5.0;
 
@@ -140,7 +140,7 @@ double PrimoPreNamAudioProcessor::getTailLengthSeconds() const {
 
 void PrimoPreNamAudioProcessor::prepareToPlay(double sr,int blockSize) {
  if(paramCache.empty()){
-  static constexpr const char* cachedIds[] = {"auto_gain", "carver_advanced", "carver_attack_ms", "carver_boxiness", "carver_dynamic", "carver_mode", "carver_q", "carver_recovery", "carver_release_ms", "carver_threshold_db", "drive_amount", "drive_fixed_latency", "drive_legacy", "drive_quality", "drive_type", "dyn_attack", "dyn_enabled", "dyn_knee", "dyn_makeup", "dyn_mix", "dyn_ratio", "dyn_release", "dyn_sc_ext", "dyn_sc_hpf", "dyn_threshold", "gate_enabled", "gate_hold", "gate_release", "gate_threshold", "hw_insert", "hw_latency", "hw_position", "hw_return_gain", "hw_routing", "input_gain", "ir_enabled", "ir_gain", "ir_mix", "limiter_ceiling", "limiter_enabled", "limiter_lookahead", "limiter_quality", "limiter_release", "master_preset", "match", "mix", "output_gain", "output_mono", "phase_flip", "ping_probe", "reference_ab", "reference_gain", "route_crossfade_ms", "section_order", "send_gain", "tape_bypass", "trim", "warm"};
+  static constexpr const char* cachedIds[] = {"auto_gain", "carver_advanced", "carver_attack_ms", "carver_boxiness", "carver_dynamic", "carver_mode", "carver_q", "carver_recovery", "carver_release_ms", "carver_threshold_db", "drive_amount", "drive_fixed_latency", "drive_legacy", "drive_quality", "drive_type", "dyn_attack", "dyn_enabled", "dyn_knee", "dyn_makeup", "dyn_mix", "dyn_ratio", "dyn_release", "dyn_sc_ext", "dyn_sc_hpf", "dyn_threshold", "gate_enabled", "gate_hold", "gate_release", "gate_threshold", "hpfFreq", "lpfFreq", "lowFreq", "lowGain", "midFreq", "midGain", "midQ", "highFreq", "highGain", "filter_bypass", "eq_bypass", "console_bypass", "tape_bypass", "pre_bypass", "hw_insert", "hw_latency", "hw_position", "hw_return_gain", "hw_routing", "input_gain", "ir_enabled", "ir_gain", "ir_mix", "limiter_ceiling", "limiter_enabled", "limiter_lookahead", "limiter_quality", "limiter_release", "master_preset", "match", "mix", "output_gain", "output_mono", "phase_flip", "ping_probe", "reference_ab", "reference_gain", "route_crossfade_ms", "section_order", "send_gain", "tape_bypass", "trim", "warm"};
   for(auto* id:cachedIds) if(auto* p=apvts.getRawParameterValue(id)) paramCache.emplace(id,p);
  }
 
@@ -162,6 +162,8 @@ void PrimoPreNamAudioProcessor::prepareToPlay(double sr,int blockSize) {
   }
   startNamPipelineWorkers();
  }
+
+ namPipelineCooldownBlocks=0;namPipelineStallSweeps=0;
 
  outgoingAudio.setSize(getMainBusNumOutputChannels(),reference.getNumSamples());
 
@@ -285,7 +287,9 @@ void PrimoPreNamAudioProcessor::processBlock(juce::AudioBuffer<float>& full,juce
 
  if(!stateGuard.isLocked()){full.clear();midi.clear();return;}
 
- midi.clear();
+ // MIDI passthrough: the incoming buffer is left untouched so the host
+ // wrapper forwards it (ReaInsert-style routing). Only the inactive-trial
+ // and lock-failure exits above clear it, with the audio.
 
  if(!prepared || full.getNumSamples()==0)return;
 
@@ -1045,11 +1049,20 @@ void PrimoPreNamAudioProcessor::processSlice(juce::AudioBuffer<float>& full,int 
   // stage while the audio thread advances chunk c+1 through the stages it
   // owns. Eligibility is conservative; transitions, previews, ping and
   // parallel-route warmup always take the sequential path.
-  const bool usePipeline=!outgoing&&namPipelineWorkersStarted.load()&&namPipelineOption.load()
+  const bool pipelineWanted=!outgoing&&namPipelineWorkersStarted.load()&&namPipelineOption.load()
    &&!pingInProgress.load()&&modelPreview.model==nullptr
    &&parallelSamplesLeft==0&&parallelWarmupSamples==0&&!fadingOut
    &&chunkCount>=4&&chunkCount<=(int)namPipelineChunks.size()
    &&activeNamModels>=2&&channels>=1&&channels<=2;
+
+  // Adaptive fallback: after a slice in which the audio thread stalled
+  // excessively waiting for workers (see the wait loop below), run the
+  // bit-identical sequential renderer for a bounded cooldown instead of
+  // repeatedly paying the publish/notify/spin overhead (the failure mode
+  // at small host buffers). Cooldown is counted in slices and only ever
+  // moves in the sequential direction, so output cannot change.
+  bool usePipeline=pipelineWanted;
+  if(usePipeline&&namPipelineCooldownBlocks>0){--namPipelineCooldownBlocks;usePipeline=false;}
 
   if(!outgoing)lastBlockUsedNamPipeline.store(usePipeline);
 
@@ -1533,6 +1546,7 @@ void PrimoPreNamAudioProcessor::processSlice(juce::AudioBuffer<float>& full,int 
 
    const uint64_t totalTasks=(uint64_t)chunkCount*(uint64_t)stageCount;
    int spin=0;
+   uint64_t stallSweeps=0;
 
    while(namPipelineCompleted.load()<totalTasks){
 
@@ -1564,13 +1578,28 @@ void PrimoPreNamAudioProcessor::processSlice(juce::AudioBuffer<float>& full,int 
 
     }
 
-    if(namPipelineCompleted.load()<totalTasks&&!progressed)namPipelineSpinPause(spin);
+    if(namPipelineCompleted.load()<totalTasks&&!progressed){++stallSweeps;namPipelineSpinPause(spin);}
 
    }
+
+   namPipelineStallSweeps+=stallSweeps;
+
+   // A sweep is a full chunk x stage scan with no main-thread progress:
+   // thousands of them in one slice mean the workers are the bottleneck
+   // and the scheduling overhead rivals the work itself. Cool down to
+   // sequential rendering rather than risking deadline misses; the two
+   // renderers are required to be bit-identical.
+   // Only small blocks cool down: there the publish/notify overhead can
+   // rival the work itself. At larger blocks the audio thread legitimately
+   // waits on NAM workers (that is the pipeline working as intended), so
+   // stall sweeps alone must not disable it.
+   if(chunkCount<=4&&stallSweeps>32768)namPipelineCooldownBlocks=512;
 
   }
 
  };
+
+
 
  const std::array<NamWrapper*,4> mainModels{activeModel(0),activeModel(1),activeModel(2),activeModel(3)};
 
@@ -1998,6 +2027,35 @@ void PrimoPreNamAudioProcessor::clearModel(int slot){
 
 }
 
+bool PrimoPreNamAudioProcessor::modelNameSuggestsCabinet(juce::StringRef pathOrName,juce::StringRef metadata){
+
+ const auto haystack=(juce::String(pathOrName)+" "+juce::String(metadata)).toLowerCase();
+
+ // Deliberately narrow tokens: a head-only capture plus an IR is legitimate
+ // signal flow, so only names that explicitly advertise a baked-in cabinet
+ // (or a combo amp, whose capture necessarily includes its speaker) warn.
+ static constexpr const char* tokens[]={"amp+cab","amp + cab","amp_cab","amp-cab","amp & cab","amp and cab","with cab","with cabinet","combo"};
+
+ for(const char* token:tokens)if(haystack.contains(token))return true;
+
+ return false;
+
+}
+
+bool PrimoPreNamAudioProcessor::isDoubleCabinetRisk() const {
+
+ if(value("reference_ab")>0.5f)return false;
+ if(value("console_bypass")>0.5f||value("tape_bypass")>0.5f)return false;
+ if(value("ir_enabled")<0.5f||value("ir_mix")<=0.f)return false;
+
+ const auto amp=getModelInfo(2);
+
+ if(amp.state!=ModelState::ready||!modelNameSuggestsCabinet(amp.path,amp.gear+" "+amp.detail))return false;
+
+ return getIRInfo().state==ModelState::ready;
+
+}
+
 PrimoPreNamAudioProcessor::ModelInfo PrimoPreNamAudioProcessor::getModelInfo(int slot) const {
 
  if(slot<0||slot>=4)return {};
@@ -2030,6 +2088,28 @@ void PrimoPreNamAudioProcessor::setStateInformation(const void* data,int size){
 
 }
 
+void PrimoPreNamAudioProcessor::stampCurrentHardwareInsert(juce::ValueTree& tree) const {
+
+ for(const char* id:{"hw_insert","hw_routing","hw_latency"}){
+
+  if(auto* parameter=apvts.getRawParameterValue(id)){
+
+   if(auto entry=tree.getChildWithProperty("id",id);entry.isValid())
+    entry.setProperty("value",parameter->load(),nullptr);
+
+  }
+
+ }
+
+}
+
+void PrimoPreNamAudioProcessor::reconfirmPreservedHardwareInsert(){
+
+ if(apvts.getRawParameterValue("hw_insert")->load()>0.5f)
+  confirmHardwareCalibration();
+
+}
+
 bool PrimoPreNamAudioProcessor::installState(juce::ValueTree tree,bool strict){
 
  const int schema=(int)tree.getProperty("schemaVersion",0);
@@ -2051,6 +2131,12 @@ bool PrimoPreNamAudioProcessor::installState(juce::ValueTree tree,bool strict){
   if(!entry.isValid()){entry=juce::ValueTree("PARAM");entry.setProperty("id",ranged->paramID,nullptr);entry.setProperty("value",ranged->convertFrom0to1(ranged->getDefaultValue()),nullptr);tree.addChild(entry,-1,nullptr);}
 
   if(schema<5 && ranged->paramID=="drive_legacy")entry.setProperty("value",1,nullptr);
+
+  // Schema 8: sessions saved with the old sample-peak limiter default are
+  // migrated to true-peak 4x so the ceiling holds between samples. An
+  // explicit sample-peak choice made after this migration (schema>=8
+  // state) is honoured unchanged.
+  if(schema<8 && ranged->paramID=="limiter_quality" && (float)entry.getProperty("value")==0.f)entry.setProperty("value",1,nullptr);
 
   float x=(float)entry.getProperty("value");if(!std::isfinite(x))x=ranged->convertFrom0to1(ranged->getDefaultValue());
 
@@ -2214,11 +2300,19 @@ bool PrimoPreNamAudioProcessor::loadPreset(const juce::File& f){
 
  for(auto key:{"hwRouteOwner","hwSendL","hwSendR","hwReturnL","hwReturnR"}){if(apvts.state.hasProperty(key))tree.setProperty(key,apvts.state.getProperty(key),nullptr);else tree.removeProperty(key,nullptr);}
 
- // File presets never re-enable physical sends or reuse an old roundtrip measurement.
+ // A preset file holds no authority over this instance's physical routing:
+ // keep the insert enable/routing and the ping-measured roundtrip latency
+ // already validated on this instance's host buses, instead of resetting
+ // them. installState still flags the calibration for confirmation, and
+ // reconfirmPreservedHardwareInsert() re-validates it below against the
+ // unchanged buses (it stays inactive if they are not ready).
+ stampCurrentHardwareInsert(tree);
 
- for(auto id:{"hw_insert","hw_latency","hw_routing"}){auto entry=tree.getChildWithProperty("id",id);if(entry.isValid())entry.setProperty("value",0,nullptr);}
+ const bool installed=installState(tree,true);
 
- return installState(tree,true);
+ if(installed)reconfirmPreservedHardwareInsert();
+
+ return installed;
 
 }
 
@@ -2396,7 +2490,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PrimoPreNamAudioProcessor::c
 
           .withValueFromStringFunction([](const juce::String& s){return juce::jlimit(0.0f,100.0f,(s.getFloatValue()-20)/9.8f);})));
 
-    params.push_back(std::make_unique<juce::AudioParameterChoice>("drive_quality","Drive quality",juce::StringArray{"Native","2x FIR","4x FIR"},0));
+    // Index 0 was "Native" (unfiltered). It is kept for index stability but
+    // now means Auto oversampling (see DriveStage::effectiveMode); the
+    // unfiltered path is no longer reachable.
+    params.push_back(std::make_unique<juce::AudioParameterChoice>("drive_quality","Drive quality",juce::StringArray{"Auto FIR","2x FIR","4x FIR"},0));
 
     // Console Drive
 
@@ -2456,9 +2553,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout PrimoPreNamAudioProcessor::c
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
 
-        "master_preset", "Master Preset",
-
-        juce::StringArray{ "Default", "Clean voice", "Warm bass" }, 0));
+        // Non-automatable: timerCallback factory-resets on change, so host
+        // automation must not trigger a full reset (HW insert included).
+        juce::ParameterID{"master_preset",0}, "Master Preset", juce::StringArray{ "Default", "Clean voice", "Warm bass" }, 0, juce::AudioParameterChoiceAttributes().withAutomatable(false)));
 
     // Filtri
 
@@ -2588,7 +2685,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PrimoPreNamAudioProcessor::c
 
         juce::ParameterID{"limiter_quality",9}, "Limiter mode (next activation)",
 
-        juce::StringArray{"Sample peak", "True peak 4x", "True peak 8x"}, 0,
+        juce::StringArray{"Sample peak", "True peak 4x", "True peak 8x"}, 1,
 
         juce::AudioParameterChoiceAttributes().withAutomatable(false)));
 
@@ -3382,7 +3479,7 @@ void PrimoPreNamAudioProcessor::processHardware(juce::AudioBuffer<float>& full,j
 
 void PrimoPreNamAudioProcessor::applyFactoryPreset(int index){
 
- const juce::ScopedLock operation(controlLock);++presetTicket;installState(defaultState(juce::jlimit(0,2,index)));
+ const juce::ScopedLock operation(controlLock);++presetTicket;auto tree=defaultState(juce::jlimit(0,2,index));stampCurrentHardwareInsert(tree);if(installState(tree))reconfirmPreservedHardwareInsert();
 
 }
 
@@ -3390,7 +3487,12 @@ void PrimoPreNamAudioProcessor::updateDriveQuality(){
 
  const juce::ScopedLock audio(getCallbackLock());int requested=juce::roundToInt(value("drive_quality"));
 
- if(requested!=driveStage.getMode()){driveStage.setMode(requested);syncLatency();}
+ // DriveStage remaps the retired Native choice to a rate-adapted FIR path;
+ // compare effective modes so a legacy 0 does not retrigger syncLatency on
+ // every timer tick.
+ const int effective=DriveStage::effectiveMode(requested,rate>0?rate:48000.0);
+
+ if(effective!=driveStage.getMode()){driveStage.setMode(requested);syncLatency();}
 
 }
 
@@ -3446,7 +3548,8 @@ void PrimoPreNamAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& f
 
  if(!trial.active()){full.clear();midi.clear();return;}
 
- midi.clear();
+ // MIDI passthrough also in bypass: routing tools must keep receiving
+ // events whether or not the audio effect is engaged.
 
  const juce::ScopedTryLock guard(getCallbackLock());if(!guard.isLocked()){full.clear();return;}
 
@@ -3556,7 +3659,16 @@ juce::Result PrimoPreNamAudioProcessor::applyCatalogPreset(int index){
 
  for(auto key:{"id","name","category","origin","notes"}){auto field=juce::String("preset")+juce::String(key).substring(0,1).toUpperCase()+juce::String(key).substring(1);tree.setProperty(field,e[key],nullptr);}
 
- if(!installState(tree,true))return juce::Result::fail(getStatus());return juce::Result::ok();
+ // Catalog entries carry no hardware-insert authority (their hw_insert
+ // keys, when present, are 0): preserve this instance's configured insert
+ // and ping measurement across the preset change, as for file presets.
+ stampCurrentHardwareInsert(tree);
+
+ if(!installState(tree,true))return juce::Result::fail(getStatus());
+
+ reconfirmPreservedHardwareInsert();
+
+ return juce::Result::ok();
 
 }
 

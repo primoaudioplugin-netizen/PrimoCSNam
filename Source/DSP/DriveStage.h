@@ -3,7 +3,18 @@
 #include "StreamingResampler.h"
 class DriveStage {
 public:
+ // Legacy choice 0 ("Native", unfiltered saturation at the host rate) is
+ // retired: it is remapped to an oversampled path chosen from the host
+ // rate, targeting roughly 176-192 kHz saturation. The choice indices are
+ // kept stable so saved projects/automation still map deterministically,
+ // but no unfiltered rendering is reachable any more. Explicit 2x/4x
+ // choices (1/2) pass through unchanged.
+ static int effectiveMode(int requested,double sampleRate) noexcept {
+  const int mode=juce::jlimit(0,2,requested);
+  return mode==0?(sampleRate>48000.0?1:2):mode;
+ }
  void prepare(double sampleRate=48000, bool align=false, int initial=0){
+  prepareSampleRate=sampleRate;
   workspace.setSize(2,64);
   for(size_t i=0;i<oversamplers.size();++i){
    oversamplers[i]=std::make_unique<juce::dsp::Oversampling<float>>(2,i+1,juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple,true,true);
@@ -12,17 +23,17 @@ public:
   }
   fixedLatency=align;
   fadeLength=juce::jmax(2,juce::roundToInt(sampleRate*0.02));
-  mode=requestedMode=juce::jlimit(0,2,initial);
+  mode=requestedMode=effectiveMode(initial,sampleRate);
   previousMode=-1;
   for(auto& delay:alignment)delay.prepare(128);
   historyEnd=historySize=0;
   needsPriming=false;
  }
  void setMode(int requested) noexcept {
-  requestedMode=juce::jlimit(0,2,requested);
+  requestedMode=effectiveMode(requested,prepareSampleRate);
   if(!oversamplers[0] || fixedLatency || requestedMode==mode)return;
   mode=requestedMode;
-  needsPriming=mode!=0;
+  needsPriming=true;
  }
  void forkCurrentPath(const DriveStage& source,int channels) noexcept {
   history=source.history;
@@ -52,7 +63,7 @@ public:
   needsPriming=true;
  }
  void selectForRouteFade(int requested,int channels) noexcept {
-  requestedMode=juce::jlimit(0,2,requested);
+  requestedMode=effectiveMode(requested,prepareSampleRate);
   if(mode!=requestedMode || needsPriming){
    mode=requestedMode;
    prime(channels);
@@ -195,5 +206,6 @@ private:
  std::array<StereoDelay,3> alignment;
  std::array<std::array<float,64>,2> previousOutput{};
  int mode=0,requestedMode=0,previousMode=-1,fadeLength=2,fadePosition=0;
+ double prepareSampleRate=48000.0;
  bool fixedLatency=false;
 };

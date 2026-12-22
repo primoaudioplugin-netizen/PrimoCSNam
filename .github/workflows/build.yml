@@ -10,6 +10,8 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      HAVE_WINDOWS_CERT: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -19,6 +21,10 @@ jobs:
           repository: juce-framework/JUCE
           ref: 3fb5cbc0340758596dac39f7c8de47d562b4896e
           path: JUCE
+
+      - name: Verify JUCE tree untouched (local patch lives in Source/Host/Vst3Patch)
+        shell: bash
+        run: git -C JUCE diff --quiet -- modules/juce_audio_plugin_client || { echo "::error::JUCE plugin-client tree modified"; exit 1; }
 
       - name: Configure
         run: cmake -S . -B out/release -A x64
@@ -32,7 +38,7 @@ jobs:
       - name: Pluginval (strictness 5)
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval -Force
           $vst = "out/release/PrimoCSNam_artefacts/Release/VST3/PrimoCSNam.vst3"
           # pluginval may exit nonzero or hang after printing SUCCESS (observed locally);
@@ -41,6 +47,24 @@ jobs:
           if (-not $proc.WaitForExit(600000)) { Stop-Process -Id $proc.Id -Force; Write-Output "pluginval timed out, killed" }
           Get-Content pluginval.log -ErrorAction SilentlyContinue | Select-Object -Last 5
           if (-not (Select-String -Path pluginval.log -Pattern "SUCCESS" -Quiet)) { Get-Content pluginval.log, pluginval.err -ErrorAction SilentlyContinue | Select-Object -Last 40; throw "pluginval did not report SUCCESS" }
+
+      # Authenticode signing runs only when the OV/EV certificate secrets
+      # are configured (repo Settings > Secrets > Actions):
+      #   WINDOWS_SIGNING_PFX_BASE64, WINDOWS_SIGNING_PFX_PASSWORD
+      # Without them the artefacts stay unsigned developer builds.
+      - name: Sign artefacts (OV/EV Authenticode, only with certificate secret)
+        if: env.HAVE_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+          $pwd = ConvertTo-SecureString $env:WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pwd
+          ./Installer/sign-windows.ps1 -ArtefactRoot "out/release/PrimoCSNam_artefacts/Release" -Thumbprint $cert.Thumbprint
+          Remove-Item $pfx -Force
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
@@ -63,6 +87,10 @@ jobs:
           ref: 3fb5cbc0340758596dac39f7c8de47d562b4896e
           path: JUCE
 
+      - name: Verify JUCE tree untouched (local patch lives in Source/Host/Vst3Patch)
+        shell: bash
+        run: git -C JUCE diff --quiet -- modules/juce_audio_plugin_client || { echo "::error::JUCE plugin-client tree modified"; exit 1; }
+
       - name: Install JUCE dependencies
         timeout-minutes: 10
         env:
@@ -82,7 +110,7 @@ jobs:
 
       - name: Pluginval (strictness 5)
         run: |
-          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
           unzip -o pluginval.zip -d pluginvalutil
           chmod +x pluginvalutil/pluginval
           VST=$(find out/linux -name 'PrimoCSNam.vst3' -type d | head -1)
@@ -101,6 +129,8 @@ jobs:
   macos:
     runs-on: macos-latest
     timeout-minutes: 120
+    env:
+      HAVE_MAC_ID: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -110,6 +140,10 @@ jobs:
           repository: juce-framework/JUCE
           ref: 3fb5cbc0340758596dac39f7c8de47d562b4896e
           path: JUCE
+
+      - name: Verify JUCE tree untouched (local patch lives in Source/Host/Vst3Patch)
+        shell: bash
+        run: git -C JUCE diff --quiet -- modules/juce_audio_plugin_client || { echo "::error::JUCE plugin-client tree modified"; exit 1; }
 
       - name: Configure
         run: cmake -S . -B out/macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_BUILD_TYPE=Release
@@ -122,7 +156,7 @@ jobs:
 
       - name: Pluginval (strictness 5)
         run: |
-          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
           unzip -o pluginval.zip -d pluginvalutil
           chmod +x pluginvalutil/pluginval 2>/dev/null || true
           VST=$(find out/macos -name 'PrimoCSNam.vst3' -type d | head -1)
@@ -132,6 +166,38 @@ jobs:
           kill $pid 2>/dev/null; wait $pid 2>/dev/null
           tail -n 5 pluginval.log
           grep -q SUCCESS pluginval.log
+
+      # Developer ID signing + notarization runs only when the Apple
+      # secrets are configured (repo Settings > Secrets > Actions):
+      #   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, MACOS_KEYCHAIN_PASSWORD,
+      #   DEVELOPER_ID_APPLICATION ("Developer ID Application: Name (TEAMID)"),
+      #   APPLE_ID, APPLE_TEAM_ID, APP_PASSWORD
+      # Without them the artefacts stay unsigned developer builds.
+      - name: Import Developer ID certificate (only with Apple secrets)
+        if: env.HAVE_MAC_ID == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$MACOS_CERT_P12_BASE64" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN" $(security list-keychain -d user | sed 's/"//g')
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Sign and notarize (Developer ID, only with Apple secrets)
+        if: env.HAVE_MAC_ID == 'true'
+        env:
+          DEVELOPER_ID: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+        run: Installer/notarize-macos.sh out/macos/PrimoCSNam_artefacts/Release
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v4

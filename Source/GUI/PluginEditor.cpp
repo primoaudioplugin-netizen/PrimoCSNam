@@ -1060,6 +1060,15 @@ PrimoPreNamAudioProcessorEditor::PrimoPreNamAudioProcessorEditor(PrimoPreNamAudi
 
  irDisplay=std::make_unique<studio::IRDisplay>(processor);addAndMakeVisible(*irDisplay);
 
+ doubleCabWarning.setComponentID("double-cab-warning");
+ doubleCabWarning.setText("POSSIBLE DOUBLE CABINET\ncheck the NAM capture",juce::dontSendNotification);
+ doubleCabWarning.setJustificationType(juce::Justification::centred);
+ doubleCabWarning.setFont(juce::Font(juce::FontOptions("Bahnschrift",12,juce::Font::bold)));
+ doubleCabWarning.setColour(juce::Label::textColourId,juce::Colour(0xffff9a7a));
+ doubleCabWarning.setTooltip("The Amp-slot NAM name/metadata suggests a cabinet is already baked into the capture (amp+cab/combo). Running an IR as well would stack a second cabinet. This is a warning only; a head-only capture with an IR is fine.");
+ doubleCabWarning.setInterceptsMouseClicks(false,false);
+ addAndMakeVisible(doubleCabWarning);doubleCabWarning.setVisible(false);
+
  for(auto* b:{&save,&load,&factory,&libraryButton,&eqIRButton,&ioSettings,&clearClip,&tunerButton,&loudnessButton})addAndMakeVisible(*b);
 
  factory.getProperties().set("menu",true);
@@ -1178,9 +1187,9 @@ PrimoPreNamAudioProcessorEditor::PrimoPreNamAudioProcessorEditor(PrimoPreNamAudi
 
  };
 
- quality.addItemList({"Drive: Native","Drive: 2x FIR","Drive: 4x FIR"},1);
+ quality.addItemList({"Drive: Auto FIR","Drive: 2x FIR","Drive: 4x FIR"},1);
 
- quality.setTooltip("Drive oversampling. Use Fixed Drive latency for changes during playback.");
+ quality.setTooltip("Drive oversampling. Auto FIR (formerly Native) always oversamples: 4x up to 48 kHz, 2x above. The unfiltered path is retired. Use Fixed Drive latency for changes during playback.");
 
  addAndMakeVisible(quality);
 
@@ -1298,6 +1307,8 @@ void PrimoPreNamAudioProcessorEditor::resized(){
  for(int i=0;i<(int)loaders.size();++i)loaders[(size_t)i].setBounds(scale(relocate({loaderX[i],i==4?237:loaderY[i]+4,167,30})));
 
  if(irDisplay)irDisplay->setBounds(scale(relocate({1265,128,167,102})));
+
+ doubleCabWarning.setBounds(scale(relocate({1265,645,167,34})));
 
  fullscreen.setBounds(scale({476,9,104,38}));
 
@@ -1563,15 +1574,16 @@ void PrimoPreNamAudioProcessorEditor::paint(juce::Graphics& g){
 
  {
   const bool monoOut=studio::on(processor,"output_mono");
-  const char* msIds[4]={"nam0_ms","nam1_ms","nam2_ms","nam3_ms"};
-  bool msMode=false;for(int s2=0;s2<4;++s2)msMode=msMode||studio::on(processor,msIds[s2]);
+  // Ladders tap the post-limiter output buffer: always L/R (M if summed).
+  // NAM mid/side is converted back to L/R before this tap, so it must not
+  // relabel these meters as M/S.
   if(monoOut){
    drawLadder(g,1657,ladderDb[0]);
    label(g,"M",{1657,275,31,25},17);
   }else{
    for(int c=0;c<2;++c)drawLadder(g,1637+40*c,ladderDb[(size_t)c]);
-   label(g,msMode?"M":"L",{1637,275,31,25},17);
-   label(g,msMode?"S":"R",{1677,275,31,25},17);
+   label(g,"L",{1637,275,31,25},17);
+   label(g,"R",{1677,275,31,25},17);
   }
  }
 
@@ -1666,6 +1678,9 @@ void PrimoPreNamAudioProcessorEditor::timerCallback(){
   button.setTooltip(info.path.isEmpty()?"Choose a file or open the library":info.path+"\n"+info.detail+(i<4?"\nVisual: "+appearances[(size_t)i].family:juce::String{}));
 
  }
+
+ const bool doubleCabRisk=processor.isDoubleCabinetRisk();
+ if(doubleCabRisk!=doubleCabWarning.isVisible())doubleCabWarning.setVisible(doubleCabRisk);
 
 }
 

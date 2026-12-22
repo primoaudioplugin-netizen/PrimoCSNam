@@ -78,6 +78,7 @@ private:
  std::vector<Knob> knobs;
  std::vector<Toggle> toggles;
  std::array<juce::TextButton,5> loaders;
+ juce::Label doubleCabWarning;
  juce::ComboBox quality;
  juce::ToggleButton fixedDriveLatency{"Fixed Drive latency"};
  std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> fixedDriveLatencyAttachment;

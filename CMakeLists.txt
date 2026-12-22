@@ -61,8 +61,8 @@ juce_add_plugin(PrimoCSNam
     MICROPHONE_PERMISSION_TEXT "PrimoCSNam needs audio input to process and monitor the selected device."
     COMPANY_NAME "PrimoAudio"
     IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT FALSE
-    NEEDS_MIDI_OUTPUT FALSE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT TRUE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
@@ -259,7 +259,10 @@ if(PRIMO_BUILD_TESTS)
  add_test(NAME modules COMMAND PrimoModuleTests)
 endif()
 
-# Keep the JUCE 9 wrapper local to support main-only bus requests in SSL Link.
+# Keep a vendored copy of the JUCE 9 wrapper (upstream TU excluded below)
+# to support main-only bus requests in SSL Link. The JUCE tree itself is
+# never patched; the local +76/-7 delta is recorded as a patch in
+# Source/Host/Vst3Patch/ (see its README for regeneration on JUCE bumps).
 set_source_files_properties(
     "${JUCE_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp"
     PROPERTIES HEADER_FILE_ONLY TRUE)

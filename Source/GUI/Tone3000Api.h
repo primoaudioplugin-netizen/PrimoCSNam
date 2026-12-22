@@ -70,6 +70,26 @@ inline juce::URL tokenUrl(const juce::String& clientId, const juce::String& devi
         .withParameter("client_id", clientId);
 }
 
+// Standard OAuth2 refresh grant. Used only if the token endpoint actually
+// issued a refresh_token during the device flow (captured defensively in
+// refreshToken()); if it did not, the panel simply keeps re-login at expiry.
+inline juce::URL refreshUrl(const juce::String& clientId, const juce::String& refreshTokenValue)
+{
+    return juce::URL(juce::String(api) + "oauth/token")
+        .withParameter("grant_type", "refresh_token")
+        .withParameter("refresh_token", refreshTokenValue)
+        .withParameter("client_id", clientId);
+}
+
+inline juce::String refreshToken(const Reply& reply)
+{
+    if (reply.status != 200)
+        return {};
+
+    const auto token = reply.body["refresh_token"].toString().trim();
+    return (!token.isEmpty() && token.length() <= 4096 && !token.containsAnyOf("\r\n")) ? token : juce::String{};
+}
+
 inline juce::URL libraryUrl(int collection, int page, const juce::String& query = {},
                            const juce::String& gear = {})
 {

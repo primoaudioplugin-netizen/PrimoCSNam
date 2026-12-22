@@ -92,7 +92,7 @@ private:
    auto& knob=*sliders[(size_t)i];if((bool)knob.getProperties()["standby"]==lit){knob.getProperties().set("standby",!lit);knob.setColour(juce::Slider::textBoxTextColourId,lit?juce::Colour(0xffeee1bc):juce::Colour(0xff84918a));knob.repaint();}
   }
   repaint();
-auto ir=processor.getIRInfo();info.setText((ir.loading?"Loading IR...  ":"")+(ir.path.isEmpty()?"IR  /  No impulse loaded":juce::File(ir.path).getFileName())+(ir.detail.isNotEmpty()?"   |   "+ir.detail:juce::String{}),juce::dontSendNotification);info.setTooltip("IR: mono/stereo WAV or AIFF, max 30 s. TIR/WMIR require compatible conversion. No automatic trimming or normalisation. Avoid an extra cabinet after an amp+cab capture.");}
+auto ir=processor.getIRInfo();info.setText((ir.loading?"Loading IR...  ":"")+(ir.path.isEmpty()?"IR  /  No impulse loaded":juce::File(ir.path).getFileName())+(ir.detail.isNotEmpty()?"   |   "+ir.detail:juce::String{})+(processor.isDoubleCabinetRisk()?"   |   (!) POSSIBLE DOUBLE CABINET: amp+cab/combo NAM with IR active":""),juce::dontSendNotification);info.setTooltip("IR: mono/stereo WAV or AIFF, max 30 s. TIR/WMIR require compatible conversion. No automatic trimming or normalisation. Avoid an extra cabinet after an amp+cab capture.");}
  PrimoPreNamAudioProcessor& processor;MetalLook look;studio::IRDisplay irDisplay;bool eqLit=true;juce::String eqPath;ProfileAppearance eqAppearance=profileAppearance({}, {},1);std::vector<std::unique_ptr<juce::Slider>> sliders;std::array<juce::Label,16> labels;
  juce::ToggleButton advanced{"PARAMETRIC"};
  juce::ToggleButton eqPower{"EQ ON / OFF"};

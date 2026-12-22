@@ -1,0 +1,170 @@
+# PrimoCSNam local changes to JUCE 9.0.4 (pinned 3fb5cbc0340758596dac39f7c8de47d562b4896e)
+# upstream juce_audio_plugin_client_VST3.cpp -> Source/Host/JuceVst3Compatibility.cpp
+# Regenerate: diff pinned upstream TU against the vendored copy (see README.md here).
+
+--- a/juce_audio_plugin_client_VST3.cpp
++++ b/juce_audio_plugin_client_VST3.cpp
+@@ -32,6 +32,14 @@
+   ==============================================================================
+ */
+ 
++/*
++ LOCAL PATCH NOTES (PrimoCSNam production fork - do not overwrite on JUCE sync):
++ - Vendored copy of the JUCE 9.0.4 (3fb5cbc) VST3 plugin-client wrapper with local
++   modifications supporting main-only bus requests from wrappers such as SSL 360 Link
++   (see Source/Host/ReaperRouting.cpp for the REAPER-side routing integration).
++ - Re-apply this patch on every JUCE upgrade and run PrimoRoutingTests before release.
++*/
++
+ #include <juce_core/system/juce_TargetPlatform.h>
+ #include <juce_core/system/juce_CompilerWarnings.h>
+ #include <juce_audio_processors_headless/format/juce_PluginFormatDefs.h>
+@@ -68,6 +76,7 @@
+ #include <juce_audio_processors_headless/format_types/juce_VST3Utilities.h>
+ #include <juce_audio_processors_headless/format_types/juce_VST3Common.h>
+ #include <juce_audio_plugin_client/VST3/juce_VST3ModuleInfo.h>
++#include "OutputGainAutomation.h"
+ 
+ #if JUCE_VST3_CAN_REPLACE_VST2 && ! JUCE_FORCE_USE_LEGACY_PARAM_IDS && ! JUCE_IGNORE_VST3_MISMATCHED_PARAMETER_ID_WARNING
+ 
+@@ -2622,6 +2631,10 @@
+         if (host.get() != hostContext)
+             host.loadFrom (hostContext);
+ 
++        // Notify the processor before the host negotiates the bus topology.
++        if (auto* extensions = getPluginInstance().getVST3ClientExtensions())
++            extensions->setIHostApplication (hostContext);
++
+         processContext.sampleRate = processSetup.sampleRate;
+         preparePlugin (processSetup.sampleRate, (int) processSetup.maxSamplesPerBlock, CallPrepareToPlay::no);
+ 
+@@ -3378,6 +3391,12 @@
+             AudioProcessor::BusesLayout result;
+             result.inputBuses  = *ins;
+             result.outputBuses = *outs;
++            // Some stereo hosts submit only their main buses. JUCE's processor
++            // layout API requires entries for every declared auxiliary bus.
++            while (result.inputBuses.size() < numInputBuses)
++                result.inputBuses.add (AudioChannelSet::disabled());
++            while (result.outputBuses.size() < numOutputBuses)
++                result.outputBuses.add (AudioChannelSet::disabled());
+             return result;
+         }();
+ 
+@@ -3492,7 +3511,16 @@
+     }
+ 
+     //==============================================================================
+-    void processParameterChanges (Vst::IParameterChanges& paramChanges)
++    static bool readAutomationPoint (void* queue, int index, int& offset, double& value)
++    {
++        Steinberg::int32 sampleOffset = 0;
++        const auto result = static_cast<Vst::IParamValueQueue*> (queue)->getPoint (index, sampleOffset, value);
++        offset = sampleOffset;
++        return result == kResultTrue;
++    }
++
++    Vst::IParamValueQueue* processParameterChanges (Vst::IParameterChanges& paramChanges,
++                                                    CarverAutomation* carver)
+     {
+         jassert (pluginInstance != nullptr);
+ 
+@@ -3510,6 +3538,8 @@
+                    : nullopt;
+         };
+ 
++        auto* outputGain = ::primoOutputGainParameter (pluginInstance);
++        Vst::IParamValueQueue* outputGainQueue = nullptr;
+         const auto numParamsChanged = paramChanges.getParameterCount();
+ 
+         for (Steinberg::int32 i = 0; i < numParamsChanged; ++i)
+@@ -3533,10 +3563,29 @@
+                 if (const auto change = getPointFromQueue (paramQueue, numPoints - 1))
+                 {
+                     if (auto* param = comPluginInstance->getParamForVSTParamID (vstParamID))
+-                        setValueAndNotifyIfChanged (*param, (float) change->value);
++                    {
++                        if (param == outputGain)
++                            outputGainQueue = paramQueue;
++                        else if (carver != nullptr && carver->count < (int) carver->parameters.size() && std::isfinite (change->value))
++                        {
++                            if (auto* identified = dynamic_cast<AudioProcessorParameterWithID*> (param))
++                            {
++                                const auto& ids = CarverAutomation::ids;
++                                if (std::find_if (std::begin (ids), std::end (ids), [identified] (const char* id) { return identified->paramID.compare (id) == 0; }) != std::end (ids))
++                                {
++                                    carver->parameters[(size_t) carver->count++] =
++                                        { param, { paramQueue, numPoints, readAutomationPoint }, (float) change->value };
++                                    continue;
++                                }
++                            }
++                        }
++                        if (std::isfinite (change->value))
++                            setValueAndNotifyIfChanged (*param, (float) change->value);
++                    }
+                 }
+             }
+         }
++        return outputGainQueue;
+     }
+ 
+     void addParameterChangeToMidiBuffer (const Steinberg::int32 offsetSamples, const Vst::ParamID id, const double value)
+@@ -3586,8 +3635,11 @@
+ 
+         midiBuffer.clear();
+ 
+-        if (data.inputParameterChanges != nullptr)
+-            processParameterChanges (*data.inputParameterChanges);
++        CarverAutomation carver;
++        carver.apply = setValueAndNotifyIfChanged;
++        auto* outputGainQueue = data.inputParameterChanges != nullptr
++                                  ? processParameterChanges (*data.inputParameterChanges, data.numSamples > 0 ? &carver : nullptr)
++                                  : nullptr;
+ 
+        #if JucePlugin_WantsMidiInput
+         if (isMidiInputBusEnabled && data.inputEvents != nullptr)
+@@ -3607,8 +3659,8 @@
+         // If all of these are zero, the host is attempting to flush parameters without processing audio.
+         if (data.numSamples != 0 || data.numInputs != 0 || data.numOutputs != 0)
+         {
+-            if      (processSetup.symbolicSampleSize == Vst::kSample32) processAudio<float>  (data);
+-            else if (processSetup.symbolicSampleSize == Vst::kSample64) processAudio<double> (data);
++            if      (processSetup.symbolicSampleSize == Vst::kSample32) processAudio<float>  (data, outputGainQueue, carver);
++            else if (processSetup.symbolicSampleSize == Vst::kSample64) processAudio<double> (data, outputGainQueue, carver);
+             else jassertfalse;
+         }
+ 
+@@ -3701,7 +3753,7 @@
+ 
+     //==============================================================================
+     template <typename FloatType>
+-    void processAudio (Vst::ProcessData& data)
++    void processAudio (Vst::ProcessData& data, Vst::IParamValueQueue* outputGainQueue, const CarverAutomation& carver)
+     {
+         ClientRemappedBuffer<FloatType> remappedBuffer { bufferMapper, data };
+         auto& buffer = remappedBuffer.buffer;
+@@ -3729,7 +3781,24 @@
+                 if (pluginInstance->getBypassParameter() == nullptr && comPluginInstance->getBypassParameter()->getValue() >= 0.5f)
+                     pluginInstance->processBlockBypassed (buffer, midiBuffer);
+                 else
++                {
++                    if (outputGainQueue != nullptr)
++                        ::primoSetOutputGainEvents (pluginInstance, { outputGainQueue, outputGainQueue->getPointCount(), readAutomationPoint });
++                    if (carver.count > 0)
++                        ::primoSetCarverAutomation (pluginInstance, &carver);
+                     pluginInstance->processBlock (buffer, midiBuffer);
++                    if (carver.count > 0)
++                        ::primoSetCarverAutomation (pluginInstance, nullptr);
++                    if (outputGainQueue != nullptr)
++                        ::primoSetOutputGainEvents (pluginInstance, {});
++                }
++            }
++
++            // Retain the final host values even if audio was suspended or bypassed.
++            for (int i = 0; i < carver.count; ++i)
++            {
++                const auto& entry = carver.parameters[(size_t) i];
++                carver.apply (*entry.parameter, entry.finalValue);
+             }
+ 
+            #if JUCE_DEBUG && (! JucePlugin_ProducesMidiOutput)

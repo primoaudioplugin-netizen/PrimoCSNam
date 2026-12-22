@@ -52,7 +52,11 @@ public:
  void processBlockBypassed(juce::AudioBuffer<float>&,juce::MidiBuffer&) override;
  bool isBusesLayoutSupported(const BusesLayout&) const override;
  const juce::String getName() const override { return "PrimoCSNam"; }
- bool acceptsMidi() const override {return false;} bool producesMidi() const override {return false;}
+ // MIDI is passed through untouched (e.g. ReaInsert-style routing to
+ // external hardware) while audio is processed normally. This is an audio
+ // effect with MIDI passthrough, not a MIDI effect: isMidiEffect() stays
+ // false so AU/hosts keep it classified as an audio effect.
+ bool acceptsMidi() const override {return true;} bool producesMidi() const override {return true;}
  bool isMidiEffect() const override {return false;} double getTailLengthSeconds() const override;
  bool hasEditor() const override {return true;} juce::AudioProcessorEditor* createEditor() override;
  int getNumPrograms() override {return 1;} int getCurrentProgram() override {return 0;}
@@ -68,6 +72,11 @@ public:
  struct ModelInfo { juce::String path, detail;ModelState state=ModelState::bypass;bool loading=false;juce::String gear; };
 
  ModelInfo getModelInfo(int) const;
+ // Heuristic used only for a GUI warning (never for DSP decisions): the
+ // Amp-slot capture name/metadata suggests it already includes a cabinet,
+ // so adding an IR stage would stack a second cabinet.
+ static bool modelNameSuggestsCabinet(juce::StringRef pathOrName,juce::StringRef metadata);
+ bool isDoubleCabinetRisk() const;
  void loadModelAsync(int,const juce::File&);
  // A preview runs in the selected slot while the saved project keeps its original model.
  uint64_t previewModelAsync(int slot,const juce::File&);
@@ -99,6 +108,7 @@ public:
  void confirmHardwareCalibration();
  juce::Result setManualHardwareDelay(double delay,bool milliseconds);
  bool needsHardwareConfirmation() const {return hardwareNeedsConfirmation.load();}
+ bool isHardwareBusesReady() const {return hardwareBusesReady();}
  bool isPingInProgress() const {return pingInProgress.load();}
  void configureHostBuses(const juce::String& name);
  bool canRemoveBus(bool input) const override {return getBusCount(input)>1;}
@@ -114,6 +124,7 @@ public:
  void setNamPipelineEnabledForTests(bool enabled){namPipelineOption.store(enabled);}
  bool namPipelineWorkersAvailableForTests() const noexcept{return namPipelineWorkersStarted.load();}
  bool lastBlockUsedNamPipelineForTests() const noexcept{return lastBlockUsedNamPipeline.load();}
+ int namPipelineCooldownBlocksForTests() const noexcept{return namPipelineCooldownBlocks;}
  using SectionOrder=std::array<int,6>; // 0 pre, 1 filter, 2 EQ, 3 gate/compressor, 4 drive/amp, 5 IR/tape
  static SectionOrder decodeOrder(int);
  static int encodeOrder(SectionOrder);
@@ -193,6 +204,12 @@ private:
  std::mutex namPipelineMutex;
  std::condition_variable namPipelineCv;
  uint64_t namPipelineGeneration=0;
+ // Adaptive pipeline fallback, touched only on the audio thread under the
+ // callback lock (reset in prepareToPlay): when the audio thread spends
+ // too many sweeps waiting for workers, the pipeline cools down to the
+ // sequential renderer for a bounded number of slices.
+ int namPipelineCooldownBlocks=0;
+ uint64_t namPipelineStallSweeps=0;
  NamPipelineContext namPipelineContext{};
  std::array<NamStageDef,namPipelineMaxStages> namPipelineStages{};
  int namPipelineChunkCount=0,namPipelineStageCount=0;
@@ -201,6 +218,14 @@ private:
  std::atomic<uint64_t> previewSequence{0},requestedPreview{0},activePreviewToken{0};
  juce::String loadModelImpl(int,const juce::File&);juce::String loadIRImpl(const juce::File&);
  bool installState(juce::ValueTree,bool strict=false);
+ // Preset loads in this instance must not tear down a hardware insert that
+ // is already configured and ping-measured here: stamp the current
+ // hw_insert/hw_routing/hw_latency into the incoming tree and, after a
+ // successful install, re-confirm them for the unchanged host buses.
+ // DAW project restore (setStateInformation) deliberately does not use
+ // these helpers and still requires explicit confirmation.
+ void stampCurrentHardwareInsert(juce::ValueTree&) const;
+ void reconfirmPreservedHardwareInsert();
  juce::ValueTree defaultState(int);
  juce::File relocatedFile(const juce::File&) const;
  TrialPeriod trial;

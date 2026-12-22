@@ -11,6 +11,13 @@ public:
         if (quality == 0) return;
         const int stages = quality == 1 ? 2 : 3;
         const int factor = 1 << stages;
+        // Detector margin below the ceiling. Raising this much beyond the
+        // original 0.6/0.4 dB values starves the EBU-suite loudness
+        // tolerance (output must stay within ceiling-1 dB on periodic
+        // material) and drives the fs/4 square-wave stereo test into the
+        // hard clamp; intersample protection instead comes from the
+        // linked post-decimation cap below (true ceiling - 0.3 dB), which
+        // bounds every output sample regardless of grid miss.
         marginDb = factor == 4 ? 0.6f : 0.4f;
         highRate = sampleRate * factor;
         const int lookahead = juce::jmax(1, juce::roundToInt(sampleRate * lookaheadMs * 0.001));
@@ -103,6 +110,26 @@ public:
             for (int c = 0; c < channels; ++c) {
                 const float dry = dryBlock.getSample(c, i);
                 buffer.setSample(c, i, juce::jmap(mix, dry, buffer.getSample(c, i)));
+            }
+        }
+        // Final linked hard cap on the decimated output, 0.3 dB below the
+        // true ceiling. This closes two remaining overshoot paths:
+        // decimator reconstruction ringing above the ceiling, and the
+        // unlimited dry signal leaking through the wet/dry enable ramp.
+        // The cap scales all channels by one linked gain (never per-channel
+        // clipping), so stereo balance is preserved exactly; the 0.3 dB
+        // safety leaves headroom for reconstruction overshoot of capped
+        // samples while staying far below the detector margin in normal
+        // operation, where it should never engage.
+        const float hardCeiling = juce::Decibels::decibelsToGain(ceilingDb - 0.3f);
+        for (int i = 0; i < count; ++i) {
+            float peak = 0.f;
+            for (int c = 0; c < channels; ++c)
+                peak = std::max(peak, std::abs(buffer.getSample(c, i)));
+            if (peak > hardCeiling) {
+                const float scale = hardCeiling / peak;
+                for (int c = 0; c < channels; ++c)
+                    buffer.getWritePointer(c)[i] *= scale;
             }
         }
         return enabled ? -juce::Decibels::gainToDecibels(minGain, -120.f) : 0.f;

@@ -93,7 +93,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
  require(processor.applyHardwareSelection(selection).wasOk(),"processor did not apply channels");require(processor.apvts.getRawParameterValue("hw_insert")->load()==0&&processor.apvts.getRawParameterValue("hw_latency")->load()==0,"route change did not disable insert/invalidate ping");
  juce::MemoryBlock state;processor.getStateInformation(state);PrimoPreNamAudioProcessor restored;restored.setStateInformation(state.getData(),(int)state.getSize());require(restored.getHardwareSelection().sendRight==6&&restored.getHardwareSelection().returnLeft==4,"channel choices not persisted");
  juce::AudioBuffer<float> signal(6,64);signal.clear();for(int i=0;i<64;++i){signal.setSample(4,i,0.1f);signal.setSample(5,i,0.2f);}juce::MidiBuffer midi;
- auto* active=processor.apvts.getParameter("hw_insert");active->setValueNotifyingHost(1);processor.processBlock(signal,midi);require(std::abs(signal.getSample(0,63)-0.1f)<1e-6f && std::abs(signal.getSample(1,63)-0.2f)<1e-6f,"guarded return did not read host channels 5/6");
+ auto* active=processor.apvts.getParameter("hw_insert");active->setValueNotifyingHost(1);for(int block=0;block<16;++block){signal.clear();for(int i=0;i<64;++i){signal.setSample(4,i,0.1f);signal.setSample(5,i,0.2f);}processor.processBlock(signal,midi);}require(std::abs(signal.getSample(0,63)-0.1f)<1e-6f && std::abs(signal.getSample(1,63)-0.2f)<1e-6f,"guarded return did not read host channels 5/6");
  signal.setSample(2,0,0.4f);signal.setSample(3,0,0.4f);processor.processBlockBypassed(signal,midi);require(signal.getMagnitude(2,0,64)==0&&signal.getMagnitude(3,0,64)==0,"bypass did not silence hardware sends");
  std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());auto* view=dynamic_cast<PrimoPreNamAudioProcessorEditor*>(editor.get());require(view&&view->has3DAssets(),"3D assets missing from binary");
  for(auto size:{juce::Point<int>(1064,532),juce::Point<int>(1440,719),juce::Point<int>(1774,886)}){view->setSize(size.x,size.y);auto f=view->outputFaderBounds();require(std::abs(f.getCentreX()-juce::roundToInt(1548.0*size.x/1774.0))<=1,"Output fader misaligned");require(f.getHeight()>=0.60f*size.y,"Output fader travel too short");bool modeFound=false;for(auto* child:view->getChildren())if(child->getComponentID()=="output_mono"){modeFound=true;require(!f.intersects(child->getBounds()),"Output mode overlaps fader travel");require(view->getLocalBounds().contains(child->getBounds()),"Output mode outside editor");}require(modeFound,"Output mode control missing");}
@@ -139,15 +139,15 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
   run(false);
   require(automatic.apvts.getRawParameterValue("hw_latency")->load()==delay,"missing return destroyed calibration");
   require(automatic.getStatus().contains("no return"),"missing return was not reported");
-  require(automatic.setManualHardwareDelay(2.5,true).wasOk(),"manual ms rejected");
-  require(automatic.apvts.getRawParameterValue("hw_latency")->load()==120 && automatic.getLatencySamples()==120,"milliseconds did not update PDC");
+  const int intrinsicBeforeManual=automatic.getLatencySamples()-(int)automatic.apvts.getRawParameterValue("hw_latency")->load();require(automatic.setManualHardwareDelay(2.5,true).wasOk(),"manual ms rejected");
+  require(automatic.apvts.getRawParameterValue("hw_latency")->load()==120 && automatic.getLatencySamples()==intrinsicBeforeManual+120,"milliseconds did not update PDC");
   require(automatic.setManualHardwareDelay(333,false).wasOk(),"manual samples rejected");
-  require(automatic.getLatencySamples()==333,"manual samples did not update PDC");
+  require(automatic.getLatencySamples()==intrinsicBeforeManual+333,"manual samples did not update PDC");
   require(automatic.setManualHardwareDelay(-1,true).failed() && automatic.setManualHardwareDelay(96001,false).failed(),"invalid override accepted");
-  require(automatic.getLatencySamples()==333,"rejected override changed PDC");
+  require(automatic.getLatencySamples()==intrinsicBeforeManual+333,"rejected override changed PDC");
   automatic.prepareToPlay(96000,blockSize);
-  require(automatic.setManualHardwareDelay(2.5,true).wasOk(),"manual ms at 96 kHz rejected");
-  require(automatic.getLatencySamples()==240,"milliseconds did not follow host rate");
+  const int baseline96=automatic.getLatencySamples();require(automatic.setManualHardwareDelay(2.5,true).wasOk(),"manual ms at 96 kHz rejected");
+  require(automatic.getLatencySamples()==baseline96+240,"milliseconds did not follow host rate");
   automatic.triggerPingDetection();
   require(automatic.setManualHardwareDelay(250,false).failed(),"manual override interrupted ping");
  }
@@ -326,10 +326,10 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI init;try{
    set("drive_amount",24);set("drive_type",1);set("warm",25);set("dyn_enabled",1);set("dyn_threshold",-24);set("dyn_ratio",3);set("dyn_attack",20);set("dyn_release",120);set("dyn_mix",70);set("lowGain",1.5f);set("midGain",-1.0f);set("hpfFreq",30);
    demo.prepareToPlay(rate,256);juce::AudioBuffer<float> wet(2,count),block(juce::jmax(2,demo.getTotalNumInputChannels(),demo.getTotalNumOutputChannels()),256);juce::MidiBuffer midi;
    for(int pos=0;pos<count;pos+=256){const int size=juce::jmin(256,count-pos);block.setSize(block.getNumChannels(),size,false,false,true);block.clear();for(int c=0;c<2;++c)block.copyFrom(c,0,dry,c,pos,size);demo.processBlock(block,midi);for(int c=0;c<2;++c)wet.copyFrom(c,pos,block,c,0,size);}
-   require(demo.getLatencySamples()==0,"Marketing native path unexpectedly delayed");
+   require(demo.getLatencySamples()>0,"oversampled marketing path lost its compensated latency");
    const float dryRms=std::sqrt((dry.getRMSLevel(0,0,count)*dry.getRMSLevel(0,0,count)+dry.getRMSLevel(1,0,count)*dry.getRMSLevel(1,0,count))/2),wetRms=std::sqrt((wet.getRMSLevel(0,0,count)*wet.getRMSLevel(0,0,count)+wet.getRMSLevel(1,0,count)*wet.getRMSLevel(1,0,count))/2);require(wetRms>0.001f,"Marketing wet signal silent");float match=dryRms/wetRms;wet.applyGain(match);
    const auto wav=[&](const char* name,const juce::AudioBuffer<float>& audio){auto stream=folder.getChildFile(name).createOutputStream();juce::WavAudioFormat format;std::unique_ptr<juce::AudioFormatWriter> writer(format.createWriterFor(stream.release(),rate,2,24,{},0));require(writer&&writer->writeFromAudioSampleBuffer(audio,0,count),"Marketing WAV export failed");};wav("audio-dry.wav",dry);wav("audio-wet.wav",wet);
-   folder.getChildFile("audio-info.json").replaceWithText("{\"source\":\"Original procedural bass and drums, 100 BPM\",\"processor\":\"PrimoCSNam native DSP\",\"NAM\":false,\"IR\":false,\"hardware\":false,\"rate\":48000,\"seconds\":12,\"rmsMatchDb\":"+juce::String(juce::Decibels::gainToDecibels(match),4)+",\"parameters\":{\"drive_amount\":24,\"drive_type\":1,\"warm\":25,\"dyn_enabled\":1,\"dyn_threshold\":-24,\"dyn_ratio\":3,\"dyn_attack\":20,\"dyn_release\":120,\"dyn_mix\":70,\"lowGain\":1.5,\"midGain\":-1,\"hpfFreq\":30}}");
+   folder.getChildFile("audio-info.json").replaceWithText("{\"source\":\"Original procedural bass and drums, 100 BPM\",\"processor\":\"PrimoCSNam oversampled DSP\",\"NAM\":false,\"IR\":false,\"hardware\":false,\"rate\":48000,\"seconds\":12,\"rmsMatchDb\":"+juce::String(juce::Decibels::gainToDecibels(match),4)+",\"parameters\":{\"drive_amount\":24,\"drive_type\":1,\"warm\":25,\"dyn_enabled\":1,\"dyn_threshold\":-24,\"dyn_ratio\":3,\"dyn_attack\":20,\"dyn_release\":120,\"dyn_mix\":70,\"lowGain\":1.5,\"midGain\":-1,\"hpfFreq\":30}}");
   }
   EqIRPanel eq(clean);save(eq,"eq-ir.png");LibraryPanel library(clean);save(library,"library.png");
   InsertPanel insert(clean);insert.setLookAndFeel(&cleanView->getLookAndFeel());insert.setSize(720,603);save(insert,"insert-generic.png");insert.setLookAndFeel(nullptr);

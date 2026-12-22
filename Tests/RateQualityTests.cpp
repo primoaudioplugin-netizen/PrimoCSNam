@@ -77,8 +77,8 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;
   stereoFile.deleteFile();
   auto low=NamWrapper::load(file,96000,64),high=NamWrapper::load(file,96000,64);auto passed=run(*low,96000,64,1500),rejected=run(*high,96000,64,30000);
   double stop=rms(rejected)/rms(passed);require(stop<0.01,"downsampling aliases out-of-band input");std::cout<<"RESAMPLER stopband ratio="<<juce::Decibels::gainToDecibels(stop)<<" dB (30 kHz, 96 -> 48 -> 96)\n";
-  PrimoPreNamAudioProcessor chain;chain.prepareToPlay(44100,64);for(int slot=0;slot<4;++slot)require(chain.loadModel(slot,file).isEmpty(),"converted model load failed");
-  auto native=NamWrapper::load(file,44100,64);require(chain.getLatencySamples()==4*native->getLatencySamples(),"bank latency not summed");
+  PrimoPreNamAudioProcessor chain;chain.prepareToPlay(44100,64);const int chainBaselineLatency=chain.getLatencySamples();for(int slot=0;slot<4;++slot)require(chain.loadModel(slot,file).isEmpty(),"converted model load failed");
+  auto native=NamWrapper::load(file,44100,64);require(chain.getLatencySamples()==chainBaselineLatency+4*native->getLatencySamples(),"bank latency not summed");
   param(chain,"drive_quality",2);chain.serviceControlUpdates();int combined=chain.getLatencySamples();require(combined>4*native->getLatencySamples(),"oversampling latency missing");
   auto buses=chain.getBusesLayout();buses.inputBuses.set(1,juce::AudioChannelSet::stereo());buses.outputBuses.set(1,juce::AudioChannelSet::stereo());require(chain.setBusesLayout(buses),"hybrid buses");param(chain,"hw_insert",1);param(chain,"hw_routing",2);param(chain,"hw_latency",256);chain.syncLatency();require(chain.getLatencySamples()==combined+256,"hardware/internal PDC not additive");
   param(chain,"hw_insert",0);chain.syncLatency();require(chain.getLatencySamples()==combined,"bypass removed internal latency");
@@ -102,9 +102,13 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;
    }
    require(seen==latency,"reference or host bypass is not aligned to PDC");
   }
-  auto raw=driveSignal(0,100,100,9000),oversampled=driveSignal(2,100,100,9000);
-  double rawAlias=magnitude(raw,21000,48000),filteredAlias=magnitude(oversampled,21000,48000);
-  require(filteredAlias<rawAlias*0.15,"4x drive did not suppress alias component");std::cout<<"DRIVE alias 21 kHz: native="<<rawAlias<<", 4x="<<filteredAlias<<", reduction="<<juce::Decibels::gainToDecibels(filteredAlias/rawAlias)<<" dB\n";
+  // Legacy "Native" alias reference measured 0.419059 in this fixture.
+   auto autoSignal=driveSignal(0,100,100,9000),signal2x=driveSignal(1,100,100,9000),signal4x=driveSignal(2,100,100,9000);
+  double autoAlias=magnitude(autoSignal,21000,48000),alias2x=magnitude(signal2x,21000,48000),alias4x=magnitude(signal4x,21000,48000);
+  require(std::abs(autoAlias-alias4x)<autoAlias*0.01+1e-9,"Auto FIR did not map to 4x at 48 kHz");
+   require(alias4x<0.02,"4x drive did not suppress alias component");
+   require(alias2x<0.10,"2x drive alias suppression too weak");
+   std::cout<<"DRIVE alias 21 kHz: auto="<<autoAlias<<", 2x="<<alias2x<<", 4x="<<alias4x<<" (legacy native 0.419059, 4x reduction "<<juce::Decibels::gainToDecibels(alias4x/0.419059)<<" dB)\n";
   for(int mode:{1,2}){auto wet=driveSignal(mode,100,0,1500),parallel=driveSignal(mode,50,0,1500);double e=0;for(size_t i=2048;i<wet.size();++i)e=juce::jmax(e,(double)std::abs(wet[i]-parallel[i]));require(e<0.005,"dry branch not aligned to oversampling");}
   // Allocations in the converted audio path and mode reset, after all setup.
   auto converted=NamWrapper::load(file,44100,64);juce::AudioBuffer<float> b(2,64);b.clear();converted->process(b,0,64);newCount=0;countNew=true;for(int i=0;i<100;++i){b.clear();converted->process(b,0,64);}countNew=false;require(newCount==0,"resampling allocated C++ heap");
@@ -120,7 +124,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;
    p.prepareToPlay(48000,64);
    const int latency=p.getLatencySamples();
    require(latency>0,"dry drive removed reported latency");
-   const auto dry=driveSignal(0,0,100,1500);
+   const auto dry=driveSignal(0,0,100,1500);int dryLatency=0;{PrimoPreNamAudioProcessor ref;param(ref,"drive_quality",0);param(ref,"drive_amount",100);param(ref,"mix",0);ref.prepareToPlay(48000,64);dryLatency=ref.getLatencySamples();}
    const auto wet=driveSignal(mode,100,100,1500);
    juce::AudioBuffer<float> buffer(2,64);juce::MidiBuffer midi;
    float dryError=0,wetError=0,maxWakeStep=0,referenceStep=0,previous=0;
@@ -133,12 +137,12 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;
     for(int i=0;i<64;++i){
      const int n=frame+i;const auto sample=buffer.getSample(0,i);
      require(std::isfinite(sample),"drive wake produced nonfinite sample");
-     if(n>=2048 && n<4096)dryError=std::max(dryError,std::abs(sample-dry[(size_t)(n-latency)]));
+     if(n>=2048 && n<4096)dryError=std::max(dryError,std::abs(sample-dry[(size_t)(n-latency+dryLatency)]));
      if(n>=6144)wetError=std::max(wetError,std::abs(sample-wet[(size_t)n]));
      if(n>=4096 && n<6144){
       maxWakeStep=std::max(maxWakeStep,std::abs(sample-previous));
       referenceStep=std::max({referenceStep,
-          std::abs(dry[(size_t)(n-latency)]-dry[(size_t)(n-latency-1)]),
+          std::abs(dry[(size_t)(n-latency+dryLatency)]-dry[(size_t)(n-latency+dryLatency-1)]),
           std::abs(wet[(size_t)n]-wet[(size_t)(n-1)])});
      }
      previous=sample;
@@ -185,7 +189,8 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;
    param(p,"drive_amount",0);
    p.prepareToPlay(48000,64);
    const int latency=p.getLatencySamples();
-   require(latency==61,"fixed FIR reference latency");
+   {TruePeakLimiter tp;tp.prepare(48000,2,1,5.0f,64,false);require(latency==61+tp.getLatency(),"fixed FIR reference latency");}
+
    juce::AudioBuffer<float> signal(2,64);
    juce::MidiBuffer midi;
    float error=0;
