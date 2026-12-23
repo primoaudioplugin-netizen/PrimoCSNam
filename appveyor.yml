@@ -1,0 +1,50 @@
+version: 2.0.1-macos-{build}
+
+# macOS packaging build for PrimoCSNam 2.0.1.
+# Runs on AppVeyor's own macOS cloud (macos-sequoia, Xcode 26.3) —
+# independent from GitHub-hosted runner capacity.
+# Free "Open-source" plan: 1 concurrent job, max 60 minutes per job.
+
+image: macos-sequoia
+
+clone_depth: 5
+
+install:
+  - sh: |
+      set -e
+      git clone --depth 1 https://github.com/juce-framework/JUCE.git JUCE
+      cd JUCE
+      git fetch origin 3fb5cbc0340758596dac39f7c8de47d562b4896e
+      git checkout 3fb5cbc0340758596dac39f7c8de47d562b4896e
+      cd ..
+      # JUCE plugin-client tree must be untouched (local patch lives in Source/Host/Vst3Patch)
+      git -C JUCE diff --quiet -- modules/juce_audio_plugin_client
+
+build_script:
+  - sh: |
+      set -e
+      cmake -S . -B out/macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_BUILD_TYPE=Release
+      cmake --build out/macos --parallel
+
+test_script:
+  - sh: |
+      set -e
+      ctest --test-dir out/macos --output-on-failure
+      curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+      unzip -o pluginval.zip -d pluginvalutil
+      chmod +x pluginvalutil/pluginval 2>/dev/null || true
+      VST=$(find out/macos -name 'PrimoCSNam.vst3' -type d | head -1)
+      ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
+      pid=$!
+      for i in $(seq 1 60); do grep -q SUCCESS pluginval.log && break; kill -0 $pid 2>/dev/null || break; sleep 10; done
+      kill $pid 2>/dev/null; wait $pid 2>/dev/null
+      tail -n 5 pluginval.log
+      grep -q SUCCESS pluginval.log
+
+artifacts:
+  - path: out/macos/PrimoCSNam_artefacts/Release/VST3
+    name: VST3
+  - path: out/macos/PrimoCSNam_artefacts/Release/AU
+    name: AU
+  - path: out/macos/PrimoCSNam_artefacts/Release/Standalone
+    name: Standalone
