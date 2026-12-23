@@ -127,7 +127,13 @@ jobs:
             out/linux/PrimoCSNam_artefacts/Release/Standalone
 
   macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Queue on every hosted macOS pool at once; the first one GitHub can
+        # allocate builds the universal binary (arm64;x86_64).
+        runner: [macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
       HAVE_MAC_ID: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
@@ -202,7 +208,7 @@ jobs:
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: PrimoCSNam-macOS-universal
+          name: PrimoCSNam-macOS-universal-${{ matrix.runner }}
           path: |
             out/macos/PrimoCSNam_artefacts/Release/VST3
             out/macos/PrimoCSNam_artefacts/Release/AU
