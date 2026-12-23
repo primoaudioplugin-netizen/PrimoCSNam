@@ -1,0 +1,85 @@
+name: macos-package
+
+on:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      HAVE_MAC_ID: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout JUCE 9.0.4 (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: juce-framework/JUCE
+          ref: 3fb5cbc0340758596dac39f7c8de47d562b4896e
+          path: JUCE
+
+      - name: Verify JUCE tree untouched (local patch lives in Source/Host/Vst3Patch)
+        shell: bash
+        run: git -C JUCE diff --quiet -- modules/juce_audio_plugin_client || { echo "::error::JUCE plugin-client tree modified"; exit 1; }
+
+      - name: Configure
+        run: cmake -S . -B out/macos -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build out/macos --parallel
+
+      - name: Test
+        run: ctest --test-dir out/macos --output-on-failure
+
+      - name: Pluginval (strictness 5)
+        run: |
+          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -o pluginval.zip -d pluginvalutil
+          chmod +x pluginvalutil/pluginval 2>/dev/null || true
+          VST=$(find out/macos -name 'PrimoCSNam.vst3' -type d | head -1)
+          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do grep -q SUCCESS pluginval.log && break; kill -0 $pid 2>/dev/null || break; sleep 10; done
+          kill $pid 2>/dev/null; wait $pid 2>/dev/null
+          tail -n 5 pluginval.log
+          grep -q SUCCESS pluginval.log
+
+      - name: Import Developer ID certificate (only with Apple secrets)
+        if: env.HAVE_MAC_ID == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          echo "$MACOS_CERT_P12_BASE64" | base64 -d > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN" $(security list-keychain -d user | sed 's/"//g')
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$MACOS_KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Sign and notarize (Developer ID, only with Apple secrets)
+        if: env.HAVE_MAC_ID == 'true'
+        env:
+          DEVELOPER_ID: ${{ secrets.DEVELOPER_ID_APPLICATION }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+        run: Installer/notarize-macos.sh out/macos/PrimoCSNam_artefacts/Release
+
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrimoCSNam-macOS-universal-${{ matrix.runner }}
+          path: |
+            out/macos/PrimoCSNam_artefacts/Release/VST3
+            out/macos/PrimoCSNam_artefacts/Release/AU
+            out/macos/PrimoCSNam_artefacts/Release/Standalone
