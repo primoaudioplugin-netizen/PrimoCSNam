@@ -164,9 +164,12 @@ jobs:
         run: |
           curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
           unzip -o pluginval.zip -d pluginvalutil
-          chmod +x pluginvalutil/pluginval 2>/dev/null || true
+          # On macOS pluginval ships as an .app bundle: the executable lives in Contents/MacOS.
+          BIN="pluginvalutil/pluginval.app/Contents/MacOS/pluginval"
+          if [ ! -f "$BIN" ]; then BIN="pluginvalutil/pluginval"; fi
+          chmod +x "$BIN" 2>/dev/null || true
           VST=$(find out/macos -name 'PrimoCSNam.vst3' -type d | head -1)
-          ./pluginvalutil/pluginval --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
+          "$BIN" --validate "$VST" --strictness-level 5 > pluginval.log 2>&1 &
           pid=$!
           for i in $(seq 1 60); do grep -q SUCCESS pluginval.log && break; kill -0 $pid 2>/dev/null || break; sleep 10; done
           kill $pid 2>/dev/null; wait $pid 2>/dev/null
