@@ -1,7 +1,11 @@
-#include "TrialPeriod.h"
-#if JUCE_MAC
+#if defined(__APPLE__)
+// Apple SDK headers must be included before JUCE headers: MacTypes.h declares
+// a global `Point` typedef that clashes with juce::Point when JUCE symbols
+// are visible while the SDK header is parsed.
 #include <Security/Security.h>
-#elif JUCE_LINUX
+#endif
+#include "TrialPeriod.h"
+#if defined(JUCE_LINUX)
 #include <libsecret/secret.h>
 #endif
 
