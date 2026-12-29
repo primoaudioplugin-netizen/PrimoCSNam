@@ -127,6 +127,9 @@ jobs:
             out/linux/PrimoCSNam_artefacts/Release/Standalone
 
   macos:
+    # Full macOS package already built and published (PrimoCSNam-2.0.1-Full-macOS-universal.zip);
+    # disabled on this branch to keep Demo iterations fast and free runner capacity.
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -245,7 +248,7 @@ jobs:
         run: cmake --build out/macos-demo --parallel
 
       - name: Test
-        run: ctest --test-dir out/macos-demo --output-on-failure
+        run: ctest --test-dir out/macos-demo --output-on-failure --timeout 90 -V
 
       - name: Pluginval (strictness 5)
         run: |
