@@ -94,6 +94,15 @@ public:
   allowed=ok;
 #endif
  }
+#if PRIMO_DEMO_BUILD && (JUCE_MAC || JUCE_LINUX)
+ TrialPeriod(){
+  // Resolve the trial state synchronously once at construction so the very
+  // first audio blocks (and the test suite) see the settled state; later
+  // re-checks keep running asynchronously via refresh(). Keychain/secret
+  // service round-trips are short and this matches the Windows behaviour.
+  portable.runSynchronously();
+ }
+#endif
 private:
 #if PRIMO_DEMO_BUILD && (JUCE_MAC || JUCE_LINUX)
  PortableTrial portable;
