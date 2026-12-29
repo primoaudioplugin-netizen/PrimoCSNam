@@ -6,6 +6,7 @@ public:
  PortableTrial();
  ~PortableTrial() override;
  void refresh();
+ void runSynchronously();
  bool active() const;
  juce::String description() const;
 private:

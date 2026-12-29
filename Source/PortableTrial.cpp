@@ -78,6 +78,7 @@ struct PortableTrial::Store {
 
 PortableTrial::PortableTrial():juce::Thread("PrimoCSNam trial storage"),store(std::make_unique<Store>()){}
 PortableTrial::~PortableTrial(){signalThreadShouldExit();store->cancel();waitForThreadToExit(-1);}
+void PortableTrial::runSynchronously(){if(!isThreadRunning())run();}
 bool PortableTrial::active() const{return state.load()==State::active;}
 juce::String PortableTrial::description() const {
  switch(state.load()){
