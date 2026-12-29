@@ -247,6 +247,15 @@ jobs:
       - name: Build
         run: cmake --build out/macos-demo --parallel
 
+      - name: Activate demo trial in CI keychain
+        run: |
+          # Pre-seed the trial credential so the Demo edition behaves like a fresh
+          # activation on the test VM (Keychain writes from CI sessions otherwise
+          # fail, which mutes the plugin and stalls the tests).
+          NOW=$(( $(date +%s) * 1000 - 60000 ))
+          security add-generic-password -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}" -U \
+            || security add-generic-password -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}"
+
       - name: Test
         run: ctest --test-dir out/macos-demo --output-on-failure --timeout 90 -V
 
