@@ -250,11 +250,37 @@ jobs:
       - name: Activate demo trial in CI keychain
         run: |
           # Pre-seed the trial credential so the Demo edition behaves like a fresh
-          # activation on the test VM (Keychain writes from CI sessions otherwise
-          # fail, which mutes the plugin and stalls the tests).
+          # activation on the test VM. -A allows the app to read/update the item
+          # without an interactive authorization prompt.
           NOW=$(( $(date +%s) * 1000 - 60000 ))
-          security add-generic-password -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}" -U \
-            || security add-generic-password -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}"
+          security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}" -U \
+            || security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}"
+
+      - name: Keychain probe (diagnostic)
+        run: |
+          cat > /tmp/keychain_probe.c <<'EOF'
+          #include <Security/Security.h>
+          #include <stdio.h>
+          int main() {
+              CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+              CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
+              CFDictionarySetValue(q, kSecAttrService, CFSTR("PrimoAudio.PrimoCSNam.Trial"));
+              CFDictionarySetValue(q, kSecAttrAccount, CFSTR("trial-v1"));
+              CFDictionarySetValue(q, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
+              CFTypeRef result = NULL;
+              OSStatus s = SecItemCopyMatching(q, &result);
+              printf("read=%d found=%d\n", (int)s, result != NULL);
+              CFDataRef v = CFDataCreate(NULL, (const UInt8*)"1|123|123", 8);
+              CFMutableDictionaryRef u = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+              CFDictionarySetValue(u, kSecValueData, v);
+              s = SecItemUpdate(q, u);
+              printf("update=%d\n", (int)s);
+              return 0;
+          }
+          EOF
+          clang -framework Security -framework CoreFoundation -o /tmp/keychain_probe /tmp/keychain_probe.c
+          perl -e 'alarm 25; exec @ARGV' /tmp/keychain_probe
+          echo "probe exit=$?"
 
       - name: Test
         run: ctest --test-dir out/macos-demo --output-on-failure --timeout 90 -V
