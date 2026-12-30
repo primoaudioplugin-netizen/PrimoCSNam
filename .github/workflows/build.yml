@@ -262,6 +262,7 @@ jobs:
           #include <Security/Security.h>
           #include <stdio.h>
           int main() {
+              // Read the real trial item (must NOT be modified).
               CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
               CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
               CFDictionarySetValue(q, kSecAttrService, CFSTR("PrimoAudio.PrimoCSNam.Trial"));
@@ -270,11 +271,18 @@ jobs:
               CFTypeRef result = NULL;
               OSStatus s = SecItemCopyMatching(q, &result);
               printf("read=%d found=%d\n", (int)s, result != NULL);
-              CFDataRef v = CFDataCreate(NULL, (const UInt8*)"1|123|123", 8);
+              // Exercise update on a THROWAWAY item so the real trial entry stays intact.
+              CFMutableDictionaryRef p = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+              CFDictionarySetValue(p, kSecClass, kSecClassGenericPassword);
+              CFDictionarySetValue(p, kSecAttrService, CFSTR("PrimoAudio.PrimoCSNam.Trial"));
+              CFDictionarySetValue(p, kSecAttrAccount, CFSTR("trial-v1-probe"));
+              CFDictionarySetValue(p, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
+              CFDataRef v = CFDataCreate(NULL, (const UInt8*)"probe-value", 11);
               CFMutableDictionaryRef u = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
               CFDictionarySetValue(u, kSecValueData, v);
-              s = SecItemUpdate(q, u);
-              printf("update=%d\n", (int)s);
+              s = SecItemUpdate(p, u);
+              if (s == errSecItemNotFound) s = SecItemAdd(p, NULL);
+              printf("probe update/add=%d\n", (int)s);
               return 0;
           }
           EOF
