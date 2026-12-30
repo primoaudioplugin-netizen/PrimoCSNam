@@ -5,12 +5,21 @@
 #include <Security/Security.h>
 #endif
 #include "TrialPeriod.h"
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #if defined(JUCE_LINUX)
 #include <libsecret/secret.h>
 #endif
 
 namespace {
 enum class ReadResult { found, missing, failed };
+static bool trialTraceEnabled(){ return std::getenv("PRIMO_TRIAL_TRACE")!=nullptr; }
+static void trialTrace(const char* fmt,...){
+ if(!trialTraceEnabled())return;
+ std::va_list ap;va_start(ap,fmt);std::vfprintf(stderr,fmt,ap);va_end(ap);
+ std::fputc('\n',stderr);std::fflush(stderr);
+}
 #if JUCE_MAC
 struct Query {
  CFMutableDictionaryRef value=CFDictionaryCreateMutable(nullptr,0,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
@@ -36,6 +45,7 @@ struct PortableTrial::Store {
   CFDictionarySetValue(query.value,kSecReturnData,kCFBooleanTrue);
   CFTypeRef result=nullptr;
   const auto status=SecItemCopyMatching(query.value,&result);
+  trialTrace("read status=%d found=%d",(int)status,result!=nullptr);
   if(status==errSecItemNotFound)return ReadResult::missing;
   if(status!=errSecSuccess || !result)return ReadResult::failed;
   const auto data=static_cast<CFDataRef>(result);
@@ -56,6 +66,7 @@ struct PortableTrial::Store {
    auto update=CFDictionaryCreate(nullptr,keys,values,1,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
    status=SecItemUpdate(query.value,update);CFRelease(update);
   }
+  trialTrace("write create=%d status=%d",(int)create,(int)status);
   CFRelease(bytes);return status==errSecSuccess;
  }
 #else
@@ -98,13 +109,17 @@ void PortableTrial::refresh(){
   startThread();
 }
 void PortableTrial::run(){
+ trialTrace("run begin sync=%d",(int)!isThreadRunning());
  const auto folder=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("PrimoAudio/PrimoCSNam/Trial");
  const auto marker=folder.getChildFile("started.dat");
  juce::InterProcessLock lock("PrimoAudio.PrimoCSNam.Trial."+juce::String::toHexString(folder.getFullPathName().hashCode64()));
  auto result=State::storageError;
- if(lock.enter(2000) && !threadShouldExit() && folder.createDirectory().wasOk()){
+ const auto locked=lock.enter(2000);
+ trialTrace("lock=%d",(int)locked);
+ if(locked && !threadShouldExit() && folder.createDirectory().wasOk()){
   juce::String plain;
   const auto read=store->read(plain);
+  trialTrace("read result=%d plain=%s",(int)read,plain.toRawUTF8());
   const auto now=juce::Time::currentTimeMillis();
   juce::int64 first=now,last=now;
   bool valid=read==ReadResult::missing && !marker.exists();
@@ -113,6 +128,7 @@ void PortableTrial::run(){
    valid=fields.size()==3 && fields[0]=="1" && fields[1].containsOnly("0123456789") && fields[2].containsOnly("0123456789");
    if(valid){first=fields[1].getLargeIntValue();last=fields[2].getLargeIntValue();valid=first>0 && last>=first;}
   }
+  trialTrace("valid=%d first=%lld last=%lld now=%lld",(int)valid,(long long)first,(long long)last,(long long)now);
   if(valid && !threadShouldExit()){
    if(now<first || now<last-300000)result=State::clockError;
    else if(now-first>=TrialPeriod::duration)result=State::expired;
@@ -123,7 +139,7 @@ void PortableTrial::run(){
    }
   }
  }
+ trialTrace("final state=%d",(int)result);
  state=result;
  nextCheck=juce::Time::getMillisecondCounterHiRes()+(result==State::storageError?5000:60000);
 }
-

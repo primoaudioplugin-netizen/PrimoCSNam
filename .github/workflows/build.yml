@@ -283,7 +283,7 @@ jobs:
           echo "probe exit=$?"
 
       - name: Test
-        run: ctest --test-dir out/macos-demo --output-on-failure --timeout 90 -V
+        run: PRIMO_TRIAL_TRACE=1 ctest --test-dir out/macos-demo --output-on-failure --timeout 90 -V
 
       - name: Pluginval (strictness 5)
         run: |
