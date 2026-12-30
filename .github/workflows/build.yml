@@ -249,14 +249,20 @@ jobs:
 
       - name: Activate demo trial in CI keychain
         run: |
-          # Create the trial item via the CLI (-A: app access without prompts), then
-          # overwrite its value through the Security API from an app process: data
-          # written by the 'security' CLI blocks data-reads from apps on the runner,
-          # while app-written data reads instantly.
+          # Dedicated keychain with a known password so we can explicitly set the
+          # item's partition list: on macOS a file-based generic password item is
+          # only readable without a blocking SecurityAgent prompt by processes whose
+          # partition id is in the list (unsigned binaries -> "unsigned:", ad-hoc /
+          # Developer ID signed apps -> "cdhash:..." / "teamid:...").
+          KC="$RUNNER_TEMP/primo-trial.keychain-db"
+          security create-keychain -p primotrial "$KC"
+          security set-keychain-settings "$KC"
+          security unlock-keychain -p primotrial "$KC"
+          security default-keychain -d user -s "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           NOW=$(( $(date +%s) * 1000 - 60000 ))
           VAL="1|${NOW}|${NOW}"
-          security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "$VAL" -U \
-            || security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "$VAL"
+          security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "$VAL" "$KC"
           cat > /tmp/trial_seed.c <<EOF
           #include <Security/Security.h>
           #include <stdio.h>
@@ -279,6 +285,11 @@ jobs:
           clang -framework Security -framework CoreFoundation -o /tmp/trial_seed /tmp/trial_seed.c
           perl -e 'alarm 25; exec @ARGV' /tmp/trial_seed "$VAL"
           echo "seed exit=$?"
+          # Explicitly allow unsigned readers (ctest binaries and the plugin they
+          # host); pluginval's partition id is added right before it runs.
+          security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:" \
+            -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -k primotrial "$KC"
+          echo "partition-set exit=$?"
 
       - name: Keychain probe (diagnostic)
         run: |
@@ -324,14 +335,19 @@ jobs:
           set +e
           curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
           unzip -o pluginval.zip -d pluginvalutil
-          # Ad-hoc re-sign pluginval so its keychain partition id matches the
-          # unsigned trial helper (the seeded item allows unsigned apps; a
-          # Developer-ID-signed pluginval would trigger a blocking keychain
-          # access prompt when the Demo plugin reads the trial credential).
+          # Ad-hoc re-sign pluginval so we know its exact cdhash partition id, then
+          # add that partition id to the trial item (ctest's plugin instances have
+          # rewritten the item, possibly resetting the partition list to unsigned).
           codesign --force --deep --sign - pluginvalutil/pluginval.app 2>&1 || true
           BIN="pluginvalutil/pluginval.app/Contents/MacOS/pluginval"
           if [ ! -f "$BIN" ]; then BIN="pluginvalutil/pluginval"; fi
           chmod +x "$BIN" 2>/dev/null || true
+          PV_HASH=$(codesign -dvvv "$BIN" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
+          KC="$RUNNER_TEMP/primo-trial.keychain-db"
+          echo "pluginval cdhash=$PV_HASH"
+          security unlock-keychain -p primotrial "$KC" || true
+          security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:,cdhash:$PV_HASH" \
+            -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -k primotrial "$KC" && echo "partition list updated" || echo "partition list update FAILED"
           VST=$(find out/macos-demo -name 'PrimoCSNam.vst3' -type d | head -1)
           echo "VST=$VST BIN=$BIN"
           rm -f /tmp/primo-trial-trace.log
