@@ -8,6 +8,9 @@ concurrency:
 
 jobs:
   windows:
+    # Windows packages already built and published; disabled on this branch so
+    # the Demo macOS run completes (and can be re-run) without waiting on them.
+    if: false
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -75,6 +78,9 @@ jobs:
             out/release/PrimoCSNam_artefacts/Release/Standalone
 
   linux:
+    # Linux package not part of this release; disabled on this branch so the
+    # Demo macOS run completes (and can be re-run) without waiting on it.
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
