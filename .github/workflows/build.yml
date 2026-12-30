@@ -225,7 +225,14 @@ jobs:
 
   macos-demo:
     # Demo edition (14-day trial, PRIMO_DEMO_BUILD=ON) as universal binary.
-    runs-on: macos-26-intel
+    # Two Intel pools in parallel: GitHub-hosted macOS capacity is intermittent
+    # and queued jobs get cancelled after ~15 min, so racing both pools raises
+    # the chance one starts promptly.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -364,7 +371,7 @@ jobs:
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: PrimoCSNam-Demo-macOS-universal
+          name: PrimoCSNam-Demo-macOS-universal-${{ matrix.runner }}
           path: |
             out/macos-demo/PrimoCSNam_artefacts/Release/VST3
             out/macos-demo/PrimoCSNam_artefacts/Release/AU
