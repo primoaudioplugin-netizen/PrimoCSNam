@@ -17,8 +17,14 @@ enum class ReadResult { found, missing, failed };
 static bool trialTraceEnabled(){ return std::getenv("PRIMO_TRIAL_TRACE")!=nullptr; }
 static void trialTrace(const char* fmt,...){
  if(!trialTraceEnabled())return;
- std::va_list ap;va_start(ap,fmt);std::vfprintf(stderr,fmt,ap);va_end(ap);
- std::fputc('\n',stderr);std::fflush(stderr);
+ char buffer[1024];
+ std::va_list ap;va_start(ap,fmt);
+ std::vsnprintf(buffer,sizeof(buffer),fmt,ap);
+ va_end(ap);
+ std::fprintf(stderr,"%s\n",buffer);std::fflush(stderr);
+ if(auto* traceFile=std::getenv("PRIMO_TRIAL_TRACE_FILE")){
+  if(auto* f=std::fopen(traceFile,"a")){std::fprintf(f,"%s\n",buffer);std::fclose(f);}
+ }
 }
 #if JUCE_MAC
 struct Query {
