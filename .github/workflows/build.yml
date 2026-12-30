@@ -249,12 +249,36 @@ jobs:
 
       - name: Activate demo trial in CI keychain
         run: |
-          # Pre-seed the trial credential so the Demo edition behaves like a fresh
-          # activation on the test VM. -A allows the app to read/update the item
-          # without an interactive authorization prompt.
+          # Create the trial item via the CLI (-A: app access without prompts), then
+          # overwrite its value through the Security API from an app process: data
+          # written by the 'security' CLI blocks data-reads from apps on the runner,
+          # while app-written data reads instantly.
           NOW=$(( $(date +%s) * 1000 - 60000 ))
-          security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}" -U \
-            || security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "1|${NOW}|${NOW}"
+          VAL="1|${NOW}|${NOW}"
+          security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "$VAL" -U \
+            || security add-generic-password -A -a trial-v1 -s PrimoAudio.PrimoCSNam.Trial -w "$VAL"
+          cat > /tmp/trial_seed.c <<EOF
+          #include <Security/Security.h>
+          #include <stdio.h>
+          int main(int argc, char** argv) {
+              const char* value = argc > 1 ? argv[1] : "1|0|0";
+              CFDataRef data = CFDataCreate(NULL, (const UInt8*)value, (CFIndex)__builtin_strlen(value));
+              CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+              CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
+              CFDictionarySetValue(q, kSecAttrService, CFSTR("PrimoAudio.PrimoCSNam.Trial"));
+              CFDictionarySetValue(q, kSecAttrAccount, CFSTR("trial-v1"));
+              CFDictionarySetValue(q, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
+              CFMutableDictionaryRef u = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+              CFDictionarySetValue(u, kSecValueData, data);
+              OSStatus s = SecItemUpdate(q, u);
+              if (s == errSecItemNotFound) { CFDictionarySetValue(q, kSecValueData, data); s = SecItemAdd(q, NULL); }
+              printf("seed app-write=%d\n", (int)s);
+              return 0;
+          }
+          EOF
+          clang -framework Security -framework CoreFoundation -o /tmp/trial_seed /tmp/trial_seed.c
+          perl -e 'alarm 25; exec @ARGV' /tmp/trial_seed "$VAL"
+          echo "seed exit=$?"
 
       - name: Keychain probe (diagnostic)
         run: |
@@ -268,9 +292,11 @@ jobs:
               CFDictionarySetValue(q, kSecAttrService, CFSTR("PrimoAudio.PrimoCSNam.Trial"));
               CFDictionarySetValue(q, kSecAttrAccount, CFSTR("trial-v1"));
               CFDictionarySetValue(q, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
+              CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
               CFTypeRef result = NULL;
               OSStatus s = SecItemCopyMatching(q, &result);
               printf("read=%d found=%d\n", (int)s, result != NULL);
+              if (result) { CFDataRef d = (CFDataRef)result; printf("data len=%ld\n", (long)CFDataGetLength(d)); }
               // Exercise update on a THROWAWAY item so the real trial entry stays intact.
               CFMutableDictionaryRef p = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
               CFDictionarySetValue(p, kSecClass, kSecClassGenericPassword);
